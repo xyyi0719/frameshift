@@ -10,25 +10,29 @@
 
 import * as THREE from 'three';
 import {
-  STAGE1_ENCOUNTERS,
-  STAGE1_HURDLE_X,
-  STAGE1_LENGTH,
-  type CreatureStats,
   autoPilot,
+  stepBossMove,
+  type BossMoveDef,
+  type BossMoveState,
+  type BossTickInput,
+  type CreatureStats,
+  type MoveHitTag,
   type PilotInput,
   type PilotState,
-  type StageEncounter,
+  type PilotThreat,
 } from '../core';
 import type { ChickModel } from '../render3d/chick';
 import { EnemyModel3D } from '../render3d/enemies';
+import { BossTelegraphFx } from '../render3d/boss-fx';
 import type { SceneView } from '../render3d/scene';
 import { el } from './dom';
 import { t } from './strings';
+import type { RuntimeEncounter, StageRuntime } from './stage-runtime';
 
 type TutorialStep = 'advance' | 'jump' | 'guard' | 'loot' | 'done';
 
 interface ActiveEnemy {
-  readonly def: StageEncounter;
+  readonly def: RuntimeEncounter;
   readonly model: EnemyModel3D;
   x: number;
   y: number;
@@ -47,6 +51,9 @@ interface ActiveEnemy {
   slowTime: number;
   lunge: number;
   dotEl: HTMLElement;
+  phase: 1 | 2;
+  moveState: BossMoveState;
+  moveDef: BossMoveDef | null;
 }
 
 interface PlayerState {
@@ -99,7 +106,7 @@ interface FloatingTag {
 
 export interface StageBattleCallbacks {
   onRequestLoot: (
-    encounter: StageEncounter,
+    encounter: RuntimeEncounter,
     onPicked: (nextStats: CreatureStats) => void,
   ) => void;
   onStageClear: (elapsedSec: number) => void;
@@ -125,7 +132,6 @@ class PilotRng {
 }
 
 const ARENA_MIN_X = -1.5;
-const ARENA_MAX_X = STAGE1_LENGTH + 1.5;
 const GRAVITY = -22;
 
 export class StageBattleArena {
@@ -144,6 +150,10 @@ export class StageBattleArena {
   private readonly minimapTrack: HTMLElement;
   private readonly minimapPlayerDot: HTMLElement;
   private readonly minimapStatus: HTMLElement;
+  private readonly minimapTitle: HTMLElement;
+  private readonly minimapFlag: HTMLElement;
+  private readonly resultEyebrow: HTMLElement;
+  private readonly retryBtn: HTMLButtonElement;
 
   // 聚焦式分步教学层（带聚光灯压暗 + 实体立体键帽）
   private readonly spotlightMask: HTMLElement;
@@ -185,6 +195,11 @@ export class StageBattleArena {
   private prevPilot: PilotInput = { right: false, left: false, jump: false, attack: false, special: false, defend: false };
   private aiActionTimer = 0;
   private rng = new PilotRng(0x51c4b1);
+  private readonly bossFx = new BossTelegraphFx();
+  private readonly bossTellLabel: HTMLElement;
+  private bossTick = 0;
+  private bossRng = new PilotRng(0xb055);
+  private stage!: StageRuntime;
   private playerStats!: CreatureStats;
   private p!: PlayerState;
   private enemies: ActiveEnemy[] = [];
@@ -199,6 +214,18 @@ export class StageBattleArena {
   private floats: FloatingTag[] = [];
   private readonly tmpVec = new THREE.Vector3();
   private readonly projPt = { x: 0, y: 0, visible: false };
+
+  private get arenaMaxX(): number {
+    return this.stage.length + 1.5;
+  }
+
+  private get hurdleX(): number {
+    return this.stage.hurdleX;
+  }
+
+  private get hasHurdle(): boolean {
+    return this.stage.hurdleX >= 0;
+  }
 
   constructor(
     host: HTMLElement,
@@ -237,7 +264,9 @@ export class StageBattleArena {
     // 2. 右上角实时终点小地图（P-037）
     this.minimapEl = el('div', 'minimap-card');
     const mmHead = el('div', 'minimap-head');
-    mmHead.append(el('span', 'minimap-title', '第 1 关小地图'), el('span', 'minimap-flag-label', '终点 36m'));
+    this.minimapTitle = el('span', 'minimap-title', '第 1 关小地图');
+    this.minimapFlag = el('span', 'minimap-flag-label', '终点 36m');
+    mmHead.append(this.minimapTitle, this.minimapFlag);
     this.minimapTrack = el('div', 'minimap-track');
     const line = el('div', 'minimap-rail');
     const finishMark = el('span', 'minimap-finish', '终');
@@ -254,6 +283,8 @@ export class StageBattleArena {
     this.bioBannerTag = el('span', 'bio-banner-tag', '');
     this.bioBannerText = el('span', 'bio-banner-text', '');
     this.bioBanner.append(this.bioBannerTag, this.bioBannerText);
+    this.bossTellLabel = el('div', 'boss-tell-label', '蓄力');
+    this.bossTellLabel.hidden = true;
 
     // 4. 聚焦式分步教学层（聚光灯遮罩 + 屏幕中下大号立体按键卡片，P-036）
     this.spotlightMask = el('div', 'tutorial-spotlight');
@@ -332,7 +363,8 @@ export class StageBattleArena {
     this.resultModal = el('div', 'result-backdrop');
     this.resultModal.hidden = true;
     const card = el('div', 'result-card');
-    card.append(el('div', 'eyebrow', 'STAGE 01 · 关卡结算'));
+    this.resultEyebrow = el('div', 'eyebrow', 'STAGE 01 · 关卡结算');
+    card.append(this.resultEyebrow);
     this.resultTitle = el('h2', 'result-title', '');
     this.resultSub = el('p', 'result-sub', '');
     this.resultStats = el('div', 'result-stats');
@@ -343,10 +375,10 @@ export class StageBattleArena {
     const toDir = el('button', 'btn ghost', '返回关卡目录');
     toDir.type = 'button';
     toDir.addEventListener('click', () => this.cb.onGoLevelSelect());
-    const retryBtn = el('button', 'btn ghost', '再玩第 1 关');
-    retryBtn.type = 'button';
-    retryBtn.addEventListener('click', () => this.cb.onRetry());
-    actions.append(toAsm, toDir, retryBtn);
+    this.retryBtn = el('button', 'btn ghost', '再玩第 1 关');
+    this.retryBtn.type = 'button';
+    this.retryBtn.addEventListener('click', () => this.cb.onRetry());
+    actions.append(toAsm, toDir, this.retryBtn);
     card.append(this.resultTitle, this.resultSub, this.resultStats, actions);
     this.resultModal.append(card);
 
@@ -354,6 +386,7 @@ export class StageBattleArena {
       this.spotlightMask,
       this.hud,
       this.bioBanner,
+      this.bossTellLabel,
       this.focusCard,
       this.autoBar,
       this.aiActionEl,
@@ -362,11 +395,13 @@ export class StageBattleArena {
       this.resultModal,
     );
     host.appendChild(this.el);
+    this.scene.attach(this.bossFx.group);
 
     window.addEventListener('keydown', this.onKeyDown);
   }
 
-  start(playerStats: CreatureStats, showTutorial: boolean): void {
+  start(stage: StageRuntime, playerStats: CreatureStats, showTutorial: boolean): void {
+    this.stage = stage;
     this.stop();
     this.playerStats = playerStats;
     this.active = true;
@@ -382,7 +417,11 @@ export class StageBattleArena {
     this.prevPilot = { ...this.pilot };
     this.aiActionTimer = 0;
     this.rng = new PilotRng(0x51c4b1);
+    this.bossRng = new PilotRng(0xb055);
+    this.bossTick = 0;
+    this.bossFx.clear();
     this.speed = 1;
+    this.scene.setTheme(stage.theme, stage.length, stage.hurdleX);
     this.pauseCover.hidden = true;
     this.updateAutoBar();
 
@@ -409,7 +448,7 @@ export class StageBattleArena {
     };
 
     // 在 36m 跑道上生成所有单细胞小怪、小动物小怪与关底 BOSS！
-    this.enemies = STAGE1_ENCOUNTERS.map((def) => {
+    this.enemies = stage.encounters.map((def) => {
       const model = new EnemyModel3D(def.kind);
       model.setWorld(def.spawnX, 0, 0);
       model.setFacing(-1);
@@ -417,7 +456,7 @@ export class StageBattleArena {
       this.scene.attach(model.shadow);
 
       const dotEl = el('span', `minimap-dot ${def.isBoss ? 'boss' : 'mob'}`, def.isBoss ? 'B' : '');
-      dotEl.style.left = `${(def.spawnX / STAGE1_LENGTH) * 100}%`;
+      dotEl.style.left = `${(def.spawnX / this.stage.length) * 100}%`;
       dotEl.title = def.name;
       this.minimapTrack.append(dotEl);
 
@@ -441,8 +480,17 @@ export class StageBattleArena {
         slowTime: 0,
         lunge: 0,
         dotEl,
+        phase: 1,
+        moveState: { moveId: null, phase: 'idle', ticks: 0, cooldown: {} },
+        moveDef: null,
       };
     });
+
+    this.minimapTitle.textContent = `第 ${stage.number} 关小地图`;
+    this.minimapFlag.textContent = `终点 ${stage.length}m`;
+    this.resultEyebrow.textContent = `STAGE 0${stage.number} · 关卡结算`;
+    this.retryBtn.textContent = `再玩第 ${stage.number} 关`;
+    this.bossTellLabel.hidden = true;
 
     this.playerModel.setDown(false);
     this.playerModel.setWorld(this.p.x, 0, 0);
@@ -453,10 +501,13 @@ export class StageBattleArena {
     this.resultModal.hidden = true;
     this.targetPanel.hidden = true;
 
-    if (showTutorial && !this.tutorialDoneOnce) {
+    if (showTutorial && stage.number === 1 && !this.tutorialDoneOnce) {
       this.setTutorialStep('advance');
-    } else {
+    } else if (stage.number === 1) {
       this.finishTutorial();
+    } else {
+      this.spotlightMask.hidden = true;
+      this.focusCard.hidden = true;
     }
     this.updatePlayerBar();
     this.updateMinimap();
@@ -586,10 +637,9 @@ export class StageBattleArena {
       .map((en) => {
         const dist = Math.abs(en.x - this.p.x);
         const telegraph =
+          !en.def.isBoss &&
           dist <= defendRange &&
-          (en.atkTimer < 0.38 ||
-            (en.def.aiStyle === 'hopper' && en.jumpTimer < 0.32) ||
-            (en.def.isBoss && en.shotTimer < 0.38));
+          (en.atkTimer < 0.38 || (en.def.aiStyle === 'hopper' && en.jumpTimer < 0.32));
         return {
           x: en.x,
           y: en.y,
@@ -600,9 +650,24 @@ export class StageBattleArena {
         };
       });
     const hazard =
-      this.p.x < STAGE1_HURDLE_X + 0.9
-        ? { x: STAGE1_HURDLE_X, kind: 'hurdle' as const }
+      this.hasHurdle && this.p.x < this.hurdleX + 0.9
+        ? { x: this.hurdleX, kind: 'hurdle' as const }
         : null;
+    const boss = this.enemies.find((en) => en.def.isBoss && en.alive);
+    let threat: PilotThreat | undefined;
+    if (boss && boss.moveState.phase === 'telegraph' && boss.moveDef) {
+      const move = boss.moveDef;
+      threat = {
+        kind:
+          move.hitTag === 'BOTH'
+            ? 'projectile'
+            : move.tell === 'line'
+              ? 'charge'
+              : 'ground_wave',
+        ticksUntilHit: Math.max(0, move.telegraphTicks - boss.moveState.ticks),
+      };
+      if (move.radius !== undefined) threat.radius = move.radius;
+    }
     return {
       x: this.p.x,
       y: this.p.y,
@@ -610,7 +675,7 @@ export class StageBattleArena {
       onGround: this.p.y <= 0.02,
       hp: this.p.hp,
       maxHp: this.p.maxHp,
-      goalX: STAGE1_LENGTH,
+      goalX: this.stage.length,
       attackRange,
       defendRange,
       enemies,
@@ -625,6 +690,8 @@ export class StageBattleArena {
         ),
       },
       tick: this.pilotTick,
+      threat,
+      canJump: true,
     };
   }
 
@@ -820,7 +887,11 @@ export class StageBattleArena {
   ): void {
     const st = this.playerStats;
     const pierce = opts.forcePierce || st.traits.includes('armor_pierce');
-    const effDef = pierce ? en.def.def * 0.45 : en.def.def;
+    const exposed =
+      en.def.isBoss &&
+      en.moveDef?.selfDefZeroInRecovery === true &&
+      en.moveState.phase === 'recovery';
+    const effDef = exposed ? 0 : pierce ? en.def.def * 0.45 : en.def.def;
     let dmg = rawDmg / (1 + effDef * 0.1);
     const critChance = st.traits.includes('guaranteed_lock')
       ? 0.45
@@ -839,10 +910,17 @@ export class StageBattleArena {
 
     const kb = opts.knockback ?? (st.traits.includes('knockback') ? 1.2 : 0.4);
     const dir = en.x >= this.p.x ? 1 : -1;
-    en.x = Math.min(ARENA_MAX_X, Math.max(ARENA_MIN_X, en.x + dir * (en.def.isBoss ? kb * 0.45 : kb)));
+    en.x = Math.min(this.arenaMaxX, Math.max(ARENA_MIN_X, en.x + dir * (en.def.isBoss ? kb * 0.45 : kb)));
 
     if (st.traits.includes('poison')) en.poisonTime = 4.0;
     if (st.traits.includes('slow_on_hit')) en.slowTime = 2.6;
+
+    if (en.def.isBoss && en.phase === 1 && en.hp > 0 && en.hp <= en.maxHp * 0.5) {
+      en.phase = 2;
+      en.model.setPhase(2);
+      this.showBioFact('BOSS 二阶段', `${en.def.name}变色并膨胀 8%，招式更凶了！`);
+      this.spawnCallout(en.model, '二阶段！', 'combo');
+    }
 
     // 菜园小刺猬近战反刺科普体验
     if (opts.melee && en.def.kind === 'hedgehog_mob') {
@@ -889,7 +967,7 @@ export class StageBattleArena {
       }
       if (st.traits.includes('bounce_knockback') || st.traits.includes('spiky_puffer')) {
         const pushDir = fromEnemy.x >= this.p.x ? 1 : -1;
-        fromEnemy.x = Math.min(ARENA_MAX_X, Math.max(ARENA_MIN_X, fromEnemy.x + pushDir * 1.4));
+        fromEnemy.x = Math.min(this.arenaMaxX, Math.max(ARENA_MIN_X, fromEnemy.x + pushDir * 1.4));
         this.spawnCallout(fromEnemy.model, '弹飞！', 'accent');
       }
     }
@@ -979,6 +1057,7 @@ export class StageBattleArena {
 
     this.elapsed += dt;
     this.pilotTick += 1;
+    this.bossTick += 1;
     if (this.bioBannerTimer > 0) {
       this.bioBannerTimer -= dt;
       if (this.bioBannerTimer <= 0) this.bioBanner.hidden = true;
@@ -1014,21 +1093,21 @@ export class StageBattleArena {
 
     const prevX = this.p.x;
     const prevY = this.p.y;
-    let nextX = Math.min(ARENA_MAX_X, Math.max(ARENA_MIN_X, this.p.x + this.p.vx * dt));
+    let nextX = Math.min(this.arenaMaxX, Math.max(ARENA_MIN_X, this.p.x + this.p.vx * dt));
 
     // 教学矮木桩（高度 0.55）：AI 会提前起跳越过。
-    if (this.p.y < 0.45 && Math.abs(nextX - STAGE1_HURDLE_X) < 0.55) {
-      if (prevX < STAGE1_HURDLE_X && nextX > STAGE1_HURDLE_X - 0.55) {
-        nextX = STAGE1_HURDLE_X - 0.55;
-      } else if (prevX > STAGE1_HURDLE_X && nextX < STAGE1_HURDLE_X + 0.55) {
-        nextX = STAGE1_HURDLE_X + 0.55;
+    if (this.hasHurdle && this.p.y < 0.45 && Math.abs(nextX - this.hurdleX) < 0.55) {
+      if (prevX < this.hurdleX && nextX > this.hurdleX - 0.55) {
+        nextX = this.hurdleX - 0.55;
+      } else if (prevX > this.hurdleX && nextX < this.hurdleX + 0.55) {
+        nextX = this.hurdleX + 0.55;
       }
     }
 
     // 还没击败关底 BOSS 时，终点拱门暂时挡路
     const boss = this.enemies.find((e) => e.def.isBoss);
-    if (boss && boss.alive && nextX > STAGE1_LENGTH - 1.2) {
-      nextX = STAGE1_LENGTH - 1.2;
+    if (boss && boss.alive && nextX > this.stage.length - 1.2) {
+      nextX = this.stage.length - 1.2;
     }
 
     this.p.x = nextX;
@@ -1085,20 +1164,26 @@ export class StageBattleArena {
     this.updateEnemies(dt);
     this.updateProjectiles(dt);
 
+    this.bossFx.update(this.elapsed * 1000);
     // ---- 5. 同步 3D 玩家与 2.5D 跟随镜头 ----
     this.p.lunge *= Math.max(0, 1 - dt * 14);
     this.playerModel.setWorld(this.p.x, this.p.y, 0);
     this.playerModel.setFacing(this.p.facing);
     this.playerModel.setMoving(Math.abs(this.p.vx) > 0.2);
     this.playerModel.setLunge(this.p.lunge);
-    this.scene.setFollowX(this.p.x);
+    const focusBoss = this.enemies.find((en) => en.def.isBoss && en.alive);
+    const focusX =
+      focusBoss && Math.abs(focusBoss.x - this.p.x) < 12
+        ? (this.p.x + focusBoss.x) / 2 - 1.8
+        : this.p.x;
+    this.scene.setFollowX(focusX);
 
     this.updatePlayerBar();
     this.updateTargetBar();
     this.updateMinimap();
 
     // ---- 6. 抵达终点旗帜（且 BOSS 已倒）→ 第 1 关通关！ ----
-    if ((!boss || !boss.alive) && this.p.x >= STAGE1_LENGTH - 0.8) {
+    if ((!boss || !boss.alive) && this.p.x >= this.stage.length - 0.8) {
       this.finished = true;
       this.cleanupFx();
       this.showVictory();
@@ -1128,13 +1213,16 @@ export class StageBattleArena {
       const dir: 1 | -1 = dx >= 0 ? 1 : -1;
       en.facing = dir;
 
+      if (en.def.isBoss) this.updateBossMove(en);
+
       const baseSpd = 1.2 + (en.def.spd / 100) * 1.5;
       const spd = baseSpd * (en.slowTime > 0 ? 0.55 : 1);
       const stopDist = en.def.isBoss ? 2.2 : 1.65;
-      en.vx = dist > stopDist ? dir * spd : 0;
+      const bossBusy = en.def.isBoss && en.moveState.phase !== 'idle';
+      en.vx = !bossBusy && dist > stopDist ? dir * spd : 0;
 
-      // 跳跃型青蛙 / 青蛙王 BOSS
-      if (en.def.aiStyle === 'hopper' || en.def.aiStyle === 'boss_king') {
+      // 跳跃型青蛙（非 BOSS）
+      if (!en.def.isBoss && en.def.aiStyle === 'hopper') {
         en.jumpTimer -= dt;
         if (en.jumpTimer <= 0 && en.y <= 0.02) {
           en.vy = en.def.isBoss ? 9.4 : 7.8;
@@ -1146,45 +1234,23 @@ export class StageBattleArena {
 
       const prevY = en.y;
       en.vy += GRAVITY * dt;
-      en.x = Math.min(ARENA_MAX_X, Math.max(STAGE1_HURDLE_X + 1.2, en.x + en.vx * dt));
+      en.x = Math.min(this.arenaMaxX, Math.max(this.hasHurdle ? this.hurdleX + 1.2 : 0.6, en.x + en.vx * dt));
       en.y += en.vy * dt;
       if (en.y <= 0) {
-        if (prevY > 0.85 && dist <= (en.def.isBoss ? 3.0 : 2.1)) {
+        if (!en.def.isBoss && prevY > 0.85 && dist <= 2.1) {
           this.damagePlayer(en.def.atk, en, { canHitAir: false, melee: false });
         }
         en.y = 0;
         en.vy = 0;
       }
 
-      // 近战攻击
-      en.atkTimer -= dt;
-      if (en.atkTimer <= 0 && dist <= stopDist + 0.35) {
-        en.atkTimer = en.def.isBoss ? 1.15 : 1.25;
-        en.lunge = 0.25 * dir;
-        this.damagePlayer(en.def.atk, en, { canHitAir: false, melee: true });
-      }
-
-      // BOSS 远程黏液泡泡弹
-      if (en.def.isBoss) {
-        en.shotTimer -= dt;
-        if (en.shotTimer <= 0 && dist <= 9.5) {
-          en.shotTimer = 2.6;
-          const speed = 5.4;
-          const tx = this.p.x - en.x;
-          const ty = this.p.y + 1.1 - (en.y + 1.5);
-          const len = Math.max(0.5, Math.hypot(tx, ty));
-          this.spawnProjectile({
-            side: 'enemy',
-            x: en.x + dir * 1.0,
-            y: en.y + 1.5,
-            vx: (tx / len) * speed,
-            vy: (ty / len) * speed,
-            damage: Math.max(5, Math.round(en.def.atk * 0.8)),
-            canHitAir: true,
-            pierce: false,
-            poison: false,
-            slow: false,
-          });
+      // 近战攻击（BOSS 由招式状态机负责）
+      if (!en.def.isBoss) {
+        en.atkTimer -= dt;
+        if (en.atkTimer <= 0 && dist <= stopDist + 0.35) {
+          en.atkTimer = 1.25;
+          en.lunge = 0.25 * dir;
+          this.damagePlayer(en.def.atk, en, { canHitAir: false, melee: true });
         }
       }
 
@@ -1208,6 +1274,138 @@ export class StageBattleArena {
       en.model.setMoving(Math.abs(en.vx) > 0.15);
       en.model.setLunge(en.lunge);
     }
+  }
+
+  /** 每 2 个 60Hz step 推进一次 30Hz BOSS 招式状态机。 */
+  private updateBossMove(en: ActiveEnemy): void {
+    if (this.bossTick % 2 !== 0) return;
+    const moveSet = this.stage.bossMoves;
+    if (moveSet.length === 0) return;
+    const distance = Math.abs(this.p.x - en.x);
+    const input: BossTickInput = {
+      hp: en.hp,
+      maxHp: en.maxHp,
+      phase: en.phase,
+      playerX: this.p.x,
+      playerY: this.p.y,
+      onGround: this.p.y <= 0.02,
+      distance,
+      atk: en.def.atk,
+      rng: () => this.bossRng.next(),
+    };
+    const out = stepBossMove(en.moveState, input, moveSet);
+    en.moveState = out.state;
+    const now = this.elapsed * 1000;
+    const move = out.event?.moveId
+      ? moveSet.find((item) => item.id === out.event?.moveId) ?? null
+      : en.moveDef;
+    if (move) en.moveDef = move;
+
+    if (out.event?.type === 'telegraph' && move) {
+      this.showBossTelegraph(en, move, now);
+      return;
+    }
+    if (out.event?.type === 'active' && move) {
+      this.bossFx.active(now);
+      this.scene.shake(now, 0.07);
+      this.bossTellLabel.hidden = true;
+      en.lunge = (this.p.x >= en.x ? 1 : -1) * 0.28;
+      if (out.hit) {
+        if (move.projectileSpeed !== undefined) {
+          this.spawnBossProjectile(en, move, out.hit.damage, out.hit.tag);
+        } else {
+          this.applyBossHit(en, move, out.hit.damage, out.hit.tag);
+        }
+      } else {
+        this.spawnCallout(this.playerModel, '躲开了！', 'accent');
+      }
+      return;
+    }
+    if (out.event?.type === 'recovery') {
+      this.bossTellLabel.hidden = true;
+      if (move?.selfDefZeroInRecovery) {
+        this.bossTellLabel.textContent = '翻肚皮 · 破绽！';
+        this.bossTellLabel.hidden = false;
+        this.positionBossTell(en);
+        en.model.setExposed(true);
+      }
+      return;
+    }
+    if (out.event?.type === 'idle') {
+      this.bossTellLabel.hidden = true;
+      en.moveDef = null;
+      en.model.setExposed(false);
+      this.bossFx.clear();
+      return;
+    }
+    if (en.moveState.phase === 'recovery' && move?.selfDefZeroInRecovery) {
+      this.bossTellLabel.textContent = '翻肚皮 · 破绽！';
+      this.bossTellLabel.hidden = false;
+      this.positionBossTell(en);
+      en.model.setExposed(true);
+    }
+  }
+
+  private showBossTelegraph(en: ActiveEnemy, move: BossMoveDef, now: number): void {
+    const duration = Math.max(0.2, move.telegraphTicks / 30);
+    this.bossTellLabel.textContent = `蓄力 · ${move.name.zh}`;
+    this.bossTellLabel.hidden = false;
+    this.positionBossTell(en);
+    if (move.tell === 'circle') {
+      this.bossFx.showCircle(this.p.x, 0, move.radius ?? 2.6, duration, now);
+    } else if (move.tell === 'line') {
+      const dir = this.p.x >= en.x ? 1 : -1;
+      const angle = dir > 0 ? 0 : Math.PI;
+      const length = Math.min(12, Math.max(3.2, Math.abs(this.p.x - en.x) + 2.2));
+      this.bossFx.showLine(en.x, 0, angle, length, 1.35, duration, now);
+    } else if (move.tell === 'self') {
+      this.bossFx.showSelf(en.x, en.y + 0.85, 0, duration, now);
+    }
+  }
+
+  private positionBossTell(en: ActiveEnemy): void {
+    en.model.getHeadWorld(this.tmpVec);
+    this.scene.project(this.tmpVec, this.projPt);
+    if (!this.projPt.visible) {
+      this.bossTellLabel.hidden = true;
+      return;
+    }
+    this.bossTellLabel.style.left = `${this.projPt.x}px`;
+    this.bossTellLabel.style.top = `${Math.max(92, this.projPt.y - 10)}px`;
+  }
+
+  private applyBossHit(en: ActiveEnemy, move: BossMoveDef, damage: number, tag: MoveHitTag): void {
+    if (tag === 'AIR' && this.p.y <= 0.45) return;
+    if (tag === 'GROUND' && this.p.y > 0.65) {
+      this.spawnCallout(this.playerModel, '跳起躲过！', 'accent');
+      return;
+    }
+    const guarded = this.p.guardTime > 0;
+    this.damagePlayer(damage, en, { canHitAir: tag !== 'GROUND', melee: false });
+    if (guarded) {
+      this.spawnCallout(this.playerModel, '盾牌减伤！', 'accent');
+      this.scene.shake(performance.now(), 0.03);
+    }
+    void move;
+  }
+
+  private spawnBossProjectile(en: ActiveEnemy, move: BossMoveDef, damage: number, tag: MoveHitTag): void {
+    const speed = move.projectileSpeed ?? 5.4;
+    const tx = this.p.x - en.x;
+    const ty = this.p.y + 1.1 - (en.y + 1.4);
+    const len = Math.max(0.5, Math.hypot(tx, ty));
+    this.spawnProjectile({
+      side: 'enemy',
+      x: en.x + (this.p.x >= en.x ? 0.8 : -0.8),
+      y: en.y + 1.35,
+      vx: (tx / len) * speed,
+      vy: (ty / len) * speed,
+      damage,
+      canHitAir: tag !== 'GROUND',
+      pierce: false,
+      poison: false,
+      slow: false,
+    });
   }
 
   private spawnProjectile(init: Omit<Projectile3D, 'mesh' | 'life'>): void {
@@ -1298,16 +1496,16 @@ export class StageBattleArena {
     this.targetPanel.hidden = false;
     this.targetPanel.classList.toggle('boss', target.def.isBoss);
     this.targetNameEl.textContent = target.def.isBoss ? `BOSS · ${target.def.name}` : target.def.name;
-    this.targetBioEl.textContent = target.def.bioTag;
+    this.targetBioEl.textContent = `${target.def.bioTag}${target.phase === 2 ? ' · 二阶段' : ''}`;
     const pct = Math.max(0, Math.min(100, (target.hp / Math.max(1, target.maxHp)) * 100));
     this.targetHpFill.style.width = `${pct}%`;
     this.targetHpText.textContent = `${Math.ceil(target.hp)} / ${target.maxHp}`;
   }
 
   private updateMinimap(): void {
-    const pct = Math.max(0, Math.min(100, (this.p.x / STAGE1_LENGTH) * 100));
+    const pct = Math.max(0, Math.min(100, (this.p.x / this.stage.length) * 100));
     this.minimapPlayerDot.style.left = `${pct}%`;
-    const remain = Math.max(0, Math.round(STAGE1_LENGTH - this.p.x));
+    const remain = Math.max(0, Math.round(this.stage.length - this.p.x));
     const nextEn = this.enemies.find((e) => e.alive && e.x >= this.p.x - 1);
     if (!nextEn) {
       this.minimapStatus.textContent = `距离终点 ${remain}m · 冲向终点旗帜！`;
@@ -1345,9 +1543,9 @@ export class StageBattleArena {
   }
 
   private showVictory(): void {
-    this.resultTitle.textContent = '第 1 关通关！';
+    this.resultTitle.textContent = `第 ${this.stage.number} 关通关！`;
     this.resultTitle.className = 'result-title left';
-    this.resultSub.textContent = '你从单细胞一路进化，击败了巨型弹跳青蛙王并抵达终点！';
+    this.resultSub.textContent = `${this.stage.name} · 自动战斗完成，抵达终点！`;
     this.resultStats.replaceChildren();
     this.addStat('通关用时', `${this.elapsed.toFixed(1)}s`);
     this.addStat('剩余生命', `${Math.ceil(this.p.hp)} HP`);
@@ -1361,7 +1559,7 @@ export class StageBattleArena {
     this.resultSub.textContent = '挑战失败！已获得的进化零件都保留在背包里，回去改装后再战！';
     this.resultStats.replaceChildren();
     const defeated = this.enemies.filter((e) => !e.alive).length;
-    this.addStat('已推进距离', `${Math.round(this.p.x)} / ${STAGE1_LENGTH}m`);
+    this.addStat('已推进距离', `${Math.round(this.p.x)} / ${this.stage.length}m`);
     this.addStat('已击败敌人', `${defeated} / ${this.enemies.length}`);
     this.addStat('坚持用时', `${this.elapsed.toFixed(1)}s`);
     this.resultModal.hidden = false;
@@ -1406,6 +1604,8 @@ export class StageBattleArena {
     this.el.hidden = true;
     this.resultModal.hidden = true;
     this.spotlightMask.hidden = true;
+    this.bossTellLabel.hidden = true;
+    this.bossFx.clear();
     this.focusCard.hidden = true;
     this.bioBanner.hidden = true;
     this.floatLayer.replaceChildren();

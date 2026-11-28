@@ -27,7 +27,6 @@ import {
   type PartDef,
   type SlotId,
   type SlotTweak,
-  type StageEncounter,
   type SynergyNote,
 } from '../core';
 import { ChickModel } from '../render3d/chick';
@@ -40,6 +39,7 @@ import { SlotRings } from './rings';
 import { LevelSelectScreen, ScreenTransition, TitleScreen } from './screens';
 import { Sidebar } from './sidebar';
 import { StageBattleArena } from './stage-battle';
+import { runtimeForStage, type RuntimeEncounter } from './stage-runtime';
 import { StatsBar } from './stats-bar';
 import { t } from './strings';
 import { TweakPanel } from './tweak-panel';
@@ -119,6 +119,8 @@ export class App {
   private ownedIds = new Set<string>();
   private sandboxMode = false;
   private stage1Cleared = false;
+  private currentStageNumber = 1;
+  private readonly clearedStages = new Set<number>();
   private lootSeed = 0x51c4b1;
   private stats: CreatureStats;
   private lastFrame = performance.now();
@@ -254,7 +256,7 @@ export class App {
       onBackToAssembly: () => this.goScreen('assembly'),
       onBackToTitle: () => this.goScreen('title'),
       onEnterLevel: (item) => {
-        if (item.unlocked) this.enterStage1();
+        if (item.unlocked && item.number <= 2) this.enterStage(item.number);
       },
     });
 
@@ -262,12 +264,13 @@ export class App {
     this.battle = new StageBattleArena(root, this.scene, this.player, {
       onRequestLoot: (encounter, onPicked) => this.openLootModal(encounter, onPicked),
       onStageClear: () => {
-        this.stage1Cleared = true;
+        this.clearedStages.add(this.currentStageNumber);
+        this.stage1Cleared = this.clearedStages.has(1);
         this.titleScreen.setSummary(this.ownedIds.size, this.stage1Cleared);
       },
       onGoAssembly: () => this.goScreen('assembly'),
       onGoLevelSelect: () => this.goScreen('select'),
-      onRetry: () => this.enterStage1(false),
+      onRetry: () => this.enterStage(this.currentStageNumber, false),
     });
 
     // 战后随机三选一弹窗 + F3 性能面板 + 转场层 + Toast
@@ -302,14 +305,23 @@ export class App {
     this.transition.run(() => this.applyScreenImmediate(next), banners[next]);
   }
 
-  private enterStage1(withBanner = true): void {
+  private enterStage(stageNumber: number, withBanner = true): void {
     this.lootSeed = 0x51c4b1;
+    this.currentStageNumber = stageNumber;
+    const stage = runtimeForStage(stageNumber);
     const banner = withBanner
-      ? { title: 'STAGE 01 · 微光池畔', subtitle: '从单细胞开始进化 · 击败关底 BOSS 夺取技能', holdMs: 650 }
+      ? {
+          title: `STAGE 0${stageNumber} · ${stage.name}`,
+          subtitle:
+            stageNumber === 1
+              ? '从单细胞开始进化 · 击败关底 BOSS 夺取技能'
+              : '硬壳与反伤 · 看准前摇，击败铁背巨龟王',
+          holdMs: 650,
+        }
       : undefined;
     this.transition.run(() => {
       this.applyScreenImmediate('level');
-      this.battle.start(this.stats, true);
+      this.battle.start(stage, this.stats, stageNumber === 1);
     }, banner);
   }
 
@@ -348,7 +360,7 @@ export class App {
   }
 
   private openLootModal(
-    encounter: StageEncounter,
+    encounter: RuntimeEncounter,
     onPicked: (nextStats: CreatureStats) => void,
   ): void {
     const pool = encounter.dropPool ?? [];

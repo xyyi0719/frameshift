@@ -5,7 +5,6 @@
  */
 
 import * as THREE from 'three';
-import type { EnemyKind } from '../core';
 import { makeOutlineGeometry } from './geometry';
 import { createBlobShadow, outlineMaterial, toonMaterial } from './materials';
 
@@ -31,7 +30,7 @@ export class EnemyModel3D {
   readonly root = new THREE.Group();
   readonly body = new THREE.Group();
   readonly shadow: THREE.Mesh;
-  readonly kind: EnemyKind;
+  readonly kind: string;
   readonly isBoss: boolean;
 
   private readonly animParts: THREE.Object3D[] = [];
@@ -46,18 +45,25 @@ export class EnemyModel3D {
   private down = 0;
   private downTarget = 0;
   private hitAt = -10;
+  private phase: 1 | 2 = 1;
+  private phaseScale = 1;
+  private phaseAura: THREE.Mesh | null = null;
+  private exposed = false;
 
-  constructor(kind: EnemyKind) {
+  constructor(kind: string) {
     this.kind = kind;
-    this.isBoss = kind === 'boss_frog_king';
+    this.isBoss = kind === 'boss_frog_king' || kind === 'turtle_king' || kind === 'boss_turtle_king';
     this.root.add(this.body);
 
-    const shadowSize = this.isBoss ? 2.6 : kind === 'amoeba' || kind === 'paramecium' ? 1.35 : 1.5;
+    const shadowSize = this.isBoss ? 2.6 : kind === 'amoeba' || kind === 'paramecium' ? 1.35 : kind.startsWith('turtle') ? 1.7 : 1.5;
     this.shadow = createBlobShadow(shadowSize);
 
     if (kind === 'amoeba') this.buildAmoeba();
     else if (kind === 'paramecium') this.buildParamecium();
     else if (kind === 'hedgehog_mob') this.buildHedgehog();
+    else if (kind === 'puffer_mob') this.buildPuffer();
+    else if (kind === 'turtle_mob') this.buildTurtle(0.9, false);
+    else if (kind === 'turtle_king' || kind === 'boss_turtle_king') this.buildTurtle(1.6, true);
     else if (kind === 'frog_mob') this.buildFrog(1.0, false);
     else this.buildFrog(1.62, true);
   }
@@ -237,6 +243,153 @@ export class EnemyModel3D {
     this.body.scale.setScalar(scale);
   }
 
+  /** 第 2 关 · 鼓气河豚：圆球身体 + 放射短刺 + 小鳍。 */
+  private buildPuffer(): void {
+    const bodyMat = toonMaterial({ color: 0xd9b75e });
+    const finMat = toonMaterial({ color: 0xe8cd86 });
+    const body = addOutlined(this.body, new THREE.SphereGeometry(0.56, 10, 8), bodyMat, [0, 0.58, 0]);
+    body.scale.set(1.1, 0.95, 0.95);
+    this.animParts.push(body);
+
+    const spikeMat = toonMaterial({ color: 0xf4e2b0 });
+    for (let i = 0; i < 8; i += 1) {
+      const a = (i / 8) * Math.PI * 2;
+      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.28, 4), spikeMat);
+      spike.position.set(Math.cos(a) * 0.5, 0.58 + Math.sin(a) * 0.42, (i % 2 ? 0.24 : -0.24));
+      spike.quaternion.setFromUnitVectors(
+        new THREE.Vector3(0, 1, 0),
+        new THREE.Vector3(Math.cos(a), Math.sin(a), 0).normalize(),
+      );
+      this.body.add(spike);
+      this.animParts.push(spike);
+    }
+    const eyeMat = new THREE.MeshBasicMaterial({ color: 0x241b16 });
+    for (const z of [-0.22, 0.22]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.075, 6, 5), eyeMat);
+      eye.position.set(0.35, 0.68, z);
+      this.body.add(eye);
+    }
+    for (const z of [-0.62, 0.62]) {
+      const fin = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.3, 4), finMat);
+      fin.rotation.z = Math.PI / 2;
+      fin.position.set(-0.2, 0.48, z);
+      this.body.add(fin);
+    }
+    this.baseScale = 1;
+  }
+
+  /** 第 2 关 · 龟形：圆壳 + 四条短腿 + 头 + 尾；BOSS 放大戴冠。 */
+  private buildTurtle(scale: number, isBoss: boolean): void {
+    const shellMat = toonMaterial({ color: isBoss ? 0x5b704e : 0x6e8c58 });
+    const rimMat = toonMaterial({ color: isBoss ? 0x9b8c62 : 0xb4a477 });
+    const skinMat = toonMaterial({ color: isBoss ? 0x8ea86d : 0x9dbd73 });
+    const bellyMat = toonMaterial({ color: 0xe4d6a6 });
+
+    // 圆壳（上壳 + 腹部）
+    const shellGeo = new THREE.SphereGeometry(0.78, 12, 8);
+    shellGeo.scale(1.05, 0.6, 1.2);
+    addOutlined(this.body, shellGeo, shellMat, [0, 0.6, 0]);
+    const bellyGeo = new THREE.SphereGeometry(0.68, 10, 6);
+    bellyGeo.scale(1.08, 0.32, 1.18);
+    const belly = new THREE.Mesh(bellyGeo, bellyMat);
+    belly.position.set(0.02, 0.3, 0);
+    this.body.add(belly);
+
+    // 壳缘环
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.8, 0.07, 5, 14), rimMat);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.set(0, 0.52, 0);
+    rim.scale.set(1.04, 1.16, 1);
+    this.body.add(rim);
+
+    // 头 + 眼睛 + 嘴
+    const head = new THREE.Group();
+    head.position.set(0.82, 0.58, 0);
+    addOutlined(head, new THREE.SphereGeometry(0.22, 8, 6), skinMat);
+    const eyeMat = new THREE.MeshBasicMaterial({ color: 0x1f1a14 });
+    for (const z of [-0.11, 0.11]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.045, 6, 4), eyeMat);
+      eye.position.set(0.14, 0.07, z);
+      head.add(eye);
+    }
+    this.body.add(head);
+    this.animParts.push(head);
+
+    // 四条短腿
+    const legGeo = new THREE.BoxGeometry(0.26, 0.22, 0.2);
+    for (const [x, z] of [
+      [0.46, -0.5],
+      [0.46, 0.5],
+      [-0.46, -0.5],
+      [-0.46, 0.5],
+    ] as const) {
+      const leg = addOutlined(this.body, legGeo, skinMat, [x, 0.16, z]);
+      this.animParts.push(leg);
+    }
+
+    // 小尾巴
+    const tail = addOutlined(this.body, new THREE.ConeGeometry(0.08, 0.3, 5), skinMat, [-0.88, 0.4, 0], [0, 0, Math.PI / 2]);
+    this.animParts.push(tail);
+
+    if (isBoss) {
+      const crownMat = toonMaterial({ color: 0xffd45a });
+      const crown = addOutlined(this.body, new THREE.CylinderGeometry(0.22, 0.18, 0.15, 8), crownMat, [0.64, 0.9, 0]);
+      this.animParts.push(crown);
+      for (let i = 0; i < 5; i += 1) {
+        const a = (i / 5) * Math.PI * 2;
+        addOutlined(
+          this.body,
+          new THREE.ConeGeometry(0.05, 0.18, 4),
+          crownMat,
+          [0.64 + Math.cos(a) * 0.16, 1.04, Math.sin(a) * 0.16],
+        );
+      }
+      const aura = new THREE.Mesh(
+        new THREE.RingGeometry(1.25, 1.5, 40),
+        new THREE.MeshBasicMaterial({ color: 0x8b6bff, side: THREE.DoubleSide, transparent: true, opacity: 0.65 }),
+      );
+      aura.rotation.x = -Math.PI / 2;
+      aura.position.y = 0.03;
+      this.auraRing = aura;
+      this.root.add(aura);
+    }
+
+    this.body.scale.setScalar(scale);
+    this.baseScale = scale;
+  }
+
+  /** 后摇翻肚皮：身体侧翻，给玩家输出窗口。 */
+  setExposed(exposed: boolean): void {
+    this.exposed = exposed;
+  }
+
+  /** 半血二阶段：放大 8% + 偏红发光环。 */
+  setPhase(phase: 1 | 2): void {
+    if (phase <= this.phase) return;
+    this.phase = phase;
+    this.phaseScale = 1.08;
+    const red = new THREE.Color(0xff6a4a);
+    this.root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mat = obj.material;
+      if (mat instanceof THREE.MeshToonMaterial) {
+        const cloned = mat.clone();
+        cloned.color.lerp(red, 0.24);
+        obj.material = cloned;
+      }
+    });
+    const aura = new THREE.Mesh(
+      new THREE.RingGeometry(0.95, 1.2, 36),
+      new THREE.MeshBasicMaterial({ color: 0xff4a35, side: THREE.DoubleSide, transparent: true, opacity: 0.7 }),
+    );
+    aura.rotation.x = -Math.PI / 2;
+    aura.position.y = 0.035;
+    this.phaseAura = aura;
+    this.root.add(aura);
+  }
+
+  private baseScale = 1;
+
   setWorld(x: number, y = 0, z = 0): void {
     this.worldX = x;
     this.worldY = Math.max(0, y);
@@ -264,7 +417,7 @@ export class EnemyModel3D {
   }
 
   getHeadWorld(out: THREE.Vector3): THREE.Vector3 {
-    const h = this.isBoss ? 2.4 : this.kind === 'amoeba' || this.kind === 'paramecium' ? 1.2 : 1.45;
+    const h = this.kind.startsWith('turtle') ? (this.isBoss ? 1.9 : 0.95) : this.kind === 'puffer_mob' ? 1.1 : this.isBoss ? 2.4 : this.kind === 'amoeba' || this.kind === 'paramecium' ? 1.2 : 1.45;
     return out.set(this.worldX + this.lunge, this.worldY + h, this.worldZ);
   }
 
@@ -297,10 +450,24 @@ export class EnemyModel3D {
       const bob = this.moving ? Math.abs(Math.sin(now * 10)) * 0.1 : 0;
       this.body.position.y = bob;
       this.body.scale.setScalar(punch);
+    } else if (this.kind === 'puffer_mob') {
+      const pulse = 1 + 0.08 * Math.sin(now * 4.8);
+      this.body.scale.setScalar(0.9 * pulse * punch);
+    } else if (this.kind.startsWith('turtle')) {
+      const base = this.baseScale || (this.isBoss ? 1.6 : 0.9);
+      const bob = this.moving ? Math.abs(Math.sin(now * 7.5)) * 0.06 : 0;
+      const breath = 1 + 0.025 * Math.sin(now * 2.6);
+      this.body.position.y = bob;
+      const exposeTarget = this.exposed ? 0.46 : 0;
+      this.body.rotation.z += (exposeTarget - this.body.rotation.z) * Math.min(1, dt * 10);
+      this.body.scale.set(base * this.phaseScale * punch, base * this.phaseScale * breath * punch, base * this.phaseScale * punch);
+      for (let i = 1; i < this.animParts.length; i += 1) {
+        this.animParts[i].rotation.z = Math.sin(now * 8 + i) * (this.moving ? 0.12 : 0.025);
+      }
     } else {
       const base = this.isBoss ? 1.62 : 1.0;
       const breath = 1 + 0.04 * Math.sin(now * 3.4);
-      this.body.scale.set(base * punch, base * breath * punch, base * punch);
+      this.body.scale.set(base * this.phaseScale * punch, base * this.phaseScale * breath * punch, base * this.phaseScale * punch);
     }
 
     this.root.position.set(this.worldX + this.lunge + shake, this.worldY, this.worldZ);
@@ -310,6 +477,12 @@ export class EnemyModel3D {
     if (this.auraRing) {
       this.auraRing.position.y = 0.03 - this.worldY;
       this.auraRing.rotation.z = now * 1.4;
+    }
+
+    if (this.phaseAura) {
+      this.phaseAura.position.y = 0.035 - this.worldY;
+      this.phaseAura.rotation.z = now * 2.2;
+      (this.phaseAura.material as THREE.MeshBasicMaterial).opacity = 0.5 + 0.25 * Math.sin(now * 4);
     }
 
     this.shadow.position.set(this.worldX + this.lunge, 0.014, this.worldZ);

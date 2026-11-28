@@ -6,7 +6,8 @@
  * 3. ScreenTransition  ：统一的斜切幕布淡入淡出 + 关卡标题卡转场
  */
 
-import { LEVEL_DIRECTORY, PART_BY_ID, type LevelDirectoryItem } from '../core';
+import { PART_BY_ID, type LevelDirectoryItem } from '../core';
+import { runtimeDirectory } from './stage-runtime';
 import { el } from './dom';
 
 /* ==========================================================================
@@ -89,7 +90,7 @@ export class TitleScreen {
     startBtn.type = 'button';
     startBtn.addEventListener('click', () => cb.onStartAssembly());
 
-    const selectBtn = el('button', 'btn ghost title-sec-btn', '选择关卡（1 ~ 6）');
+    const selectBtn = el('button', 'btn ghost title-sec-btn', '选择关卡（1 ~ 8）');
     selectBtn.type = 'button';
     selectBtn.addEventListener('click', () => cb.onGoLevelSelect());
 
@@ -116,7 +117,7 @@ export class TitleScreen {
 }
 
 /* ==========================================================================
- * 3. 关卡目录选择页（1 ~ 6 关）
+ * 3. 关卡目录选择页（1 ~ 8 关）
  * ========================================================================== */
 
 export interface LevelSelectCallbacks {
@@ -147,7 +148,7 @@ export class LevelSelectScreen {
     const titleBox = el('div', 'level-select-title-box');
     titleBox.append(
       el('div', 'eyebrow', 'STAGE DIRECTORY · 选择闯关地图'),
-      el('h2', 'level-select-title', '演化闯关目录（1 ~ 6）'),
+      el('h2', 'level-select-title', '演化闯关目录（1 ~ 8）'),
     );
 
     this.chickBriefEl = el('div', 'level-chick-brief', '当前出战小鸡已就绪');
@@ -162,7 +163,7 @@ export class LevelSelectScreen {
     this.chickBriefEl.textContent = briefText;
     this.gridEl.replaceChildren();
 
-    for (const item of LEVEL_DIRECTORY) {
+    for (const item of runtimeDirectory()) {
       const card = el('div', `level-card ${item.unlocked ? 'unlocked' : 'locked'}`);
       const stripe = el('div', 'level-card-stripe');
       stripe.style.background = item.themeColor;
@@ -193,7 +194,7 @@ export class LevelSelectScreen {
       const enterBtn = el(
         'button',
         item.unlocked ? 'btn primary level-enter-btn' : 'btn ghost level-enter-btn',
-        item.unlocked ? `进入第 ${item.number} 关 →` : '🔒 敬请期待',
+        item.unlocked ? `进入第 ${item.number} 关 →` : '即将开放',
       );
       enterBtn.type = 'button';
       enterBtn.disabled = !item.unlocked;
