@@ -2086,7 +2086,7 @@ export class StageBattleArena {
     this.resultTitle.textContent = this.entryMode === 'practice' ? '练习 · 挑战失败' : t('battle.lose');
     this.resultTitle.className = 'result-title right';
     this.resultSub.textContent = this.entryMode === 'practice'
-      ? '练习失败；可立即重练本关，局外资产与远征断点不受影响。'
+      ? '练习 · 不计首通；可立即重练本关，局外资产与远征断点不受影响。'
       : `远征结束：本局临时拼装已清空，本关收益作废。${this.lastHitBy ? `死因：被「${this.lastHitBy}」${this.lastMoveName ? `的「${this.lastMoveName}」` : ''}击败。` : ''}`;
     this.continueBtn.hidden = true;
     this.newRunBtn.hidden = this.entryMode !== 'expedition';
