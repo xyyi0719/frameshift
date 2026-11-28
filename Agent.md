@@ -129,6 +129,14 @@
 6. 文档未给的数值（两关 BOSS 的 HP/ATK/SPD、若干前摇/后摇、甩尾半径、小怪数值）为显式默认，**待平衡确认**。
 7. `09` 里的旧首通源质表与 `P-061` 口径（首通 20 等）不一致，本轮按 P-061 实现。
 
+**实现交付（2026-11-28 15:52 UTC，1-5/1-6 + 星级/存档/鹰王制空）**：
+
+- 1-5/1-6：新增 `stage5.ts`（46m、毒潭 `STAGE5_HAZARDS`、变色龙/壁虎/毒蝎、幽光巨蝎）与 `stage6.ts`（48m、鸵鸟/小象/野鹿、裂地犀牛王、`STAGE6_CHARGE_LANE`/`THREAT`）；目录开放 1-5/1-6，1-7/1-8 仍锁；六关均恰好 3 次 `triggersLoot`。
+- BOSS：新增幽光巨蝎/裂地犀牛王招式与被动；`eagle.dive.tell='circle'`；`stepBossMove` 增加可选 `passive` 第 4 参数与 `globalTick` 输入，输出 `airborne/airborneTicksLeft`，升空时排除近战招、允许俯冲，落地反向过滤。
+- 星级：`rateStars(levelId,result)` 按 `07` §4 的逐关 3★ 口径实现（1★通关、2★ HP≥50%、3★ 关专属：教学90s/85s/躲2次/对空5次/组合1组/95s/机械2件/Lv3或组合）；`17` 只有验收指标，无逐关星级条件。未知关卡回退 UI 60%/25%。
+- 存档：新增 `src/core/save.ts`（`loadSave/writeSave/migrateSave/removeSave`，注入最小 Storage 接口），`schemaVersion=1`，键沿用 `build-a-chick.economy.v1`。
+- 门禁：`npm test` 103/103、`npx tsc --noEmit`、`npm run build` 全绿。
+
 **实现交付（2026-11-28 15:05 UTC，BOSS 招式 + 第 2 关）**：按 `11` 号文档实装招式系统，并开放 1-2。
 
 - `src/core/bossMoves.ts`：`idle → telegraph → active → recovery` 状态机，命中只在 active 首帧结算；`GROUND/AIR/BOTH` 三种标签；巨蛙王（泡泡弹 0.8×/2.6s、高跳砸地 1.35×/半径 3.2m/前摇 0.85s）与铁背巨龟王（冲撞 1.0×/2.4s、翻滚 1.45×/6s/后摇 DEF=0）两套数据。

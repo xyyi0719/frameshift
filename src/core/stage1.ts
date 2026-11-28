@@ -26,10 +26,18 @@ export type EnemyKind =
   | 'dragonfly_mob'
   | 'bat_mob'
   | 'eagle_mob'
+  | 'chameleon_mob'
+  | 'gecko_mob'
+  | 'scorpion_mob'
+  | 'ostrich_mob'
+  | 'elephant_mob'
+  | 'deer_mob'
   | 'boss_frog_king'
   | 'boss_turtle_king'
   | 'boss_croc_king'
-  | 'boss_eagle_king';
+  | 'boss_eagle_king'
+  | 'boss_scorpion_king'
+  | 'boss_rhino_king';
 
 export interface LevelDirectoryItem {
   readonly number: number;
@@ -123,8 +131,8 @@ export const LEVEL_DIRECTORY: readonly LevelDirectoryItem[] = [
     id: 'stage-5',
     name: '剧毒冥王 · 幽光巨蝎',
     subtitle: '1-5 · 异常状态与走位检验',
-    unlocked: false,
-    badge: '即将开放',
+    unlocked: true,
+    badge: '可玩',
     themeColor: '#8b3db8',
     enemiesPreview: ['潜伏变色龙', '断尾壁虎', 'BOSS 幽光巨蝎'],
     dropsPreview: ['tail.scorpion', 'legs.octopus', 'tail.gecko'],
@@ -134,8 +142,8 @@ export const LEVEL_DIRECTORY: readonly LevelDirectoryItem[] = [
     id: 'stage-6',
     name: '破城重坦 · 裂地犀牛王',
     subtitle: '1-6 · 动量冲击与举盾检验',
-    unlocked: false,
-    badge: '即将开放',
+    unlocked: true,
+    badge: '可玩',
     themeColor: '#ff7a24',
     enemiesPreview: ['疾驰鸵鸟', '重踏小象', 'BOSS 裂地犀牛王'],
     dropsPreview: ['legs.spring', 'wings.jetpack', 'crest.rhino'],

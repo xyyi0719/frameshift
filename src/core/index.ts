@@ -13,7 +13,11 @@ export * from './autoPilot';
 export * from './bossMoves';
 export * from './stage2';
 export * from './stage4';
+export * from './stage6';
+export * from './stage5';
 export * from './economy';
+export * from './save';
+export * from './stars';
 export * from './loot';
 export * from './stage3';
 

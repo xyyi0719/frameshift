@@ -5,6 +5,8 @@ import {
   STAGE2_ENCOUNTERS,
   STAGE3_ENCOUNTERS,
   STAGE4_ENCOUNTERS,
+  STAGE5_ENCOUNTERS,
+  STAGE6_ENCOUNTERS,
   SIPHON_BANK_SOURCE,
   SIPHON_HEAL_RATIO,
   SIPHON_SHIELD_RATIO,
@@ -40,6 +42,8 @@ describe('buildLootOptions（P-058 3 次三选一 + 基因汲取）', () => {
       STAGE2_ENCOUNTERS,
       STAGE3_ENCOUNTERS,
       STAGE4_ENCOUNTERS,
+  STAGE5_ENCOUNTERS,
+  STAGE6_ENCOUNTERS,
     ]) {
       const loots = stage.filter((e) => e.triggersLoot);
       expect(loots).toHaveLength(3);

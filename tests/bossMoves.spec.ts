@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  EAGLE_KING_MOVES,
+  EAGLE_KING_PASSIVE,
   FROG_KING_MOVES,
   FROG_KING_PASSIVE,
   FROG_KING_PROFILE,
@@ -239,6 +241,53 @@ describe('bossMoves · 状态机', () => {
   });
 });
 
+describe('bossMoves · 鹰王制空盘旋', () => {
+  it('airborneCycle：6s 升空 3.5s（180 / 105 tick），输出 airborne 与剩余 tick', () => {
+    const at = (globalTick: number) =>
+      stepBossMove(
+        IDLE,
+        input({ globalTick, distance: 5 }),
+        EAGLE_KING_MOVES,
+        EAGLE_KING_PASSIVE,
+      );
+
+    const first = at(0);
+    expect(first.airborne).toBe(true);
+    expect(first.airborneTicksLeft).toBe(105);
+
+    const almostDone = at(104);
+    expect(almostDone.airborne).toBe(true);
+    expect(almostDone.airborneTicksLeft).toBe(1);
+
+    const grounded = at(105);
+    expect(grounded.airborne).toBe(false);
+    expect(grounded.airborneTicksLeft).toBe(0);
+
+    const nextCycle = at(180);
+    expect(nextCycle.airborne).toBe(true);
+    expect(nextCycle.airborneTicksLeft).toBe(105);
+  });
+
+  it('升空时排除近战招，允许非近战/俯冲；落地后俯冲不可用', () => {
+    const melee = move({ id: 'melee', melee: true, weight: 1 });
+    const ranged = move({ id: 'ranged', weight: 1 });
+    const dive = move({ id: 'dive', airborneOnly: true, weight: 1 });
+    const passive = {
+      ...EAGLE_KING_PASSIVE,
+      airborneCycle: { intervalTicks: 10, height: 2.3, durationTicks: 5 },
+    };
+
+    const airborne = stepBossMove(IDLE, input({ globalTick: 0 }), [melee, dive, ranged], passive);
+    expect(airborne.airborne).toBe(true);
+    expect(airborne.state.moveId).not.toBe('melee');
+
+    const grounded = stepBossMove(IDLE, input({ globalTick: 6 }), [melee, dive, ranged], passive);
+    expect(grounded.airborne).toBe(false);
+    expect(grounded.state.moveId).not.toBe('dive');
+    expect(grounded.state.moveId).toBe('melee');
+  });
+});
+
 describe('bossMoves · 数据表', () => {
   it('巨蛙王：泡泡弹与砸地数值照文档', () => {
     expect(FROG_KING_MOVES).toHaveLength(2);
@@ -287,5 +336,16 @@ describe('bossMoves · 数据表', () => {
     expect(TURTLE_KING_PASSIVE.def).toBe(12);
     expect(TURTLE_KING_PASSIVE.reflectMeleeRatio).toBe(0.25);
     expect(TURTLE_KING_PROFILE.passive).toBe(TURTLE_KING_PASSIVE);
+  });
+
+  it('鹰王俯冲落点预警为圆形；被动周期为 6s / 3.5s', () => {
+    const dive = EAGLE_KING_MOVES.find((m) => m.id === 'eagle.dive');
+    expect(dive?.tell).toBe('circle');
+    expect(dive?.airborneOnly).toBe(true);
+    expect(EAGLE_KING_PASSIVE.airborneCycle).toEqual({
+      intervalTicks: 180,
+      height: 2.3,
+      durationTicks: 105,
+    });
   });
 });

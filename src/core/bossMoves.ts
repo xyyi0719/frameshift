@@ -51,6 +51,20 @@ export interface BossMoveDef {
   slowTicks?: number;
   /** 招式结束时强制落回地面（对空 BOSS 的防软锁窗口）。 */
   forcesLanding?: boolean;
+  /** 近战招：BOSS 升空期间不可用。 */
+  melee?: boolean;
+  /** 仅升空时可用（如鹰王俯冲）。 */
+  airborneOnly?: boolean;
+  /** 冲锋速度（m/s）。 */
+  chargeSpeed?: number;
+  /** 无视目标 DEF 的比例（0~1）。 */
+  ignoresDefRatio?: number;
+  /** 被完美盾反后的自身晕眩 tick。 */
+  blockStunTicks?: number;
+  /** 命中附加毒（P-058 前文档的 1-5 机制）。 */
+  poison?: { dpsRatio: number; ticks: number; maxStacks?: number };
+  /** 落地生成持续伤害区域。 */
+  createsHazard?: { radius: number; ticks: number; dpsRatio: number };
 }
 
 export type BossPhase = 'idle' | 'telegraph' | 'active' | 'recovery';
@@ -71,6 +85,8 @@ export interface BossTickInput {
   playerY: number;
   onGround: boolean;
   distance: number;
+  /** 全局战斗 tick（30Hz）；有 airborneCycle 的 BOSS 用它驱动升空周期。 */
+  globalTick?: number;
   /** 种子 RNG，返回 [0,1)。同一序列必须给同一 RNG。 */
   rng: () => number;
   /**
@@ -84,6 +100,10 @@ export interface BossTickOutput {
   state: BossMoveState;
   event: { type: 'telegraph' | 'active' | 'recovery' | 'idle'; moveId?: string } | null;
   hit: { damage: number; tag: MoveHitTag; radius?: number } | null;
+  /** 当前是否处于升空盘旋（由 passive.airborneCycle + globalTick 驱动）。 */
+  airborne: boolean;
+  /** 本次升空还剩多少 tick；未升空为 0。 */
+  airborneTicksLeft: number;
 }
 
 /** 生态被动（BOSS 档案的一部分，不参与状态机）。 */
@@ -101,6 +121,12 @@ export interface BossPassiveDef {
   enrage?: { hpRatio: number; spdMul: number; atkMul: number };
   /** 制空循环：每隔 intervalTicks 升空 height 米，持续 durationTicks。 */
   airborneCycle?: { intervalTicks: number; height: number; durationTicks: number };
+  /** 命中附加毒（每秒 MaxHP 比例，最长 4s，最多 2 层）。 */
+  poisonOnHit?: { dpsRatio: number; ticks: number; maxStacks: number };
+  /** 完全免疫击退。 */
+  immuneKnockback?: boolean;
+  /** 完全免疫减速。 */
+  immuneSlow?: boolean;
 }
 
 export interface BossProfile {
@@ -165,6 +191,7 @@ export const FROG_KING_MOVES: readonly BossMoveDef[] = [
     weight: 2,
     minRange: 0,
     maxRange: 12,
+    melee: true,
   },
 ];
 
@@ -207,6 +234,7 @@ export const TURTLE_KING_MOVES: readonly BossMoveDef[] = [
     minRange: 0,
     maxRange: 3.5,
     knockback: 1.8,
+    melee: true,
   },
   {
     id: 'turtle.roll',
@@ -223,6 +251,7 @@ export const TURTLE_KING_MOVES: readonly BossMoveDef[] = [
     minRange: 0,
     maxRange: 12,
     selfDefZeroInRecovery: true,
+    melee: true,
   },
 ];
 
@@ -266,6 +295,7 @@ export const CROC_KING_MOVES: readonly BossMoveDef[] = [
     minRange: 0,
     maxRange: 2.2,
     knockback: 2.2,
+    melee: true,
   },
   {
     id: 'croc.deathroll',
@@ -285,6 +315,7 @@ export const CROC_KING_MOVES: readonly BossMoveDef[] = [
     travelDistance: 4.5,
     slowRatio: 0.3,
     slowTicks: secondsToTicks(2.0),
+    melee: true,
   },
 ];
 
@@ -341,12 +372,13 @@ export const EAGLE_KING_MOVES: readonly BossMoveDef[] = [
     cooldownTicks: secondsToTicks(5.8),
     damageMul: 1.4,
     hitTag: 'BOTH',
-    tell: 'line',
+    tell: 'circle',
     phase: 'both',
     weight: 2,
     minRange: 0,
     maxRange: 14,
     forcesLanding: true,
+    airborneOnly: true,
   },
 ];
 
@@ -357,11 +389,138 @@ export const EAGLE_KING_PROFILE: BossProfile = {
   moves: EAGLE_KING_MOVES,
 };
 
+/* ==========================================================================
+ * 1-5 剧毒冥王 · 幽光巨蝎
+ * ========================================================================== */
+
+export const SCORPION_KING_PASSIVE: BossPassiveDef = {
+  id: 'scorpion.venom_glow',
+  name: { zh: '幽冥荧光毒', en: 'Ghostlight Venom' },
+  desc: {
+    zh: '所有命中附加 4 秒中毒（每秒 2.5% MaxHP 真伤，最多 2 层）。',
+    en: 'All hits poison for 4s (2.5% MaxHP/s, max 2 stacks).',
+  },
+  poisonOnHit: { dpsRatio: 0.025, ticks: secondsToTicks(4.0), maxStacks: 2 },
+};
+
+export const SCORPION_KING_MOVES: readonly BossMoveDef[] = [
+  {
+    id: 'scorpion.pincer',
+    name: { zh: '双钳夹毒刺', en: 'Venom Pincer' },
+    // 文档未给前摇/后摇；取 0.35s / 0.7s 默认。
+    telegraphTicks: secondsToTicks(0.35),
+    activeTicks: 1,
+    recoveryTicks: secondsToTicks(0.7),
+    cooldownTicks: secondsToTicks(2.2),
+    damageMul: 0.9,
+    hitTag: 'GROUND',
+    tell: 'circle',
+    radius: 1.8,
+    phase: 'both',
+    weight: 3,
+    minRange: 0,
+    maxRange: 2.0,
+    melee: true,
+  },
+  {
+    id: 'scorpion.tail',
+    name: { zh: '荧光致盲 + 弧尾重砸', en: 'Glowblind Tail Slam' },
+    telegraphTicks: secondsToTicks(0.85),
+    // 文档未给生效帧长；取 0.4s。
+    activeTicks: secondsToTicks(0.4),
+    recoveryTicks: secondsToTicks(1.0),
+    cooldownTicks: secondsToTicks(6.0),
+    damageMul: 1.35,
+    hitTag: 'BOTH',
+    tell: 'circle',
+    radius: 2.5,
+    phase: 'both',
+    weight: 2,
+    minRange: 0,
+    maxRange: 4.0,
+    createsHazard: { radius: 2.5, ticks: secondsToTicks(4.0), dpsRatio: 0.025 },
+  },
+];
+
+export const SCORPION_KING_PROFILE: BossProfile = {
+  id: 'boss-scorpion-king',
+  name: { zh: '剧毒冥王 · 幽光巨蝎', en: 'Venom Lord · Ghostlight Scorpion' },
+  passive: SCORPION_KING_PASSIVE,
+  moves: SCORPION_KING_MOVES,
+};
+
+/* ==========================================================================
+ * 1-6 破城重坦 · 裂地犀牛王
+ * ========================================================================== */
+
+export const RHINO_KING_PASSIVE: BossPassiveDef = {
+  id: 'rhino.mountain_body',
+  name: { zh: '泰山之躯', en: 'Mountain Body' },
+  desc: {
+    zh: '完全免疫击退与减速。',
+    en: 'Immune to knockback and slows.',
+  },
+  immuneKnockback: true,
+  immuneSlow: true,
+};
+
+export const RHINO_KING_MOVES: readonly BossMoveDef[] = [
+  {
+    id: 'rhino.stomp',
+    name: { zh: '震地践踏', en: 'Earthshaker Stomp' },
+    // 文档未给前摇/后摇；取 0.35s / 0.8s 默认。
+    telegraphTicks: secondsToTicks(0.35),
+    activeTicks: 1,
+    recoveryTicks: secondsToTicks(0.8),
+    cooldownTicks: secondsToTicks(2.6),
+    damageMul: 1.05,
+    hitTag: 'GROUND',
+    tell: 'circle',
+    radius: 2.8,
+    phase: 'both',
+    weight: 3,
+    minRange: 0,
+    maxRange: 2.8,
+    melee: true,
+  },
+  {
+    id: 'rhino.charge',
+    name: { zh: '裂地全图冲锋', en: 'Rift Charge' },
+    telegraphTicks: secondsToTicks(0.95),
+    // 文档未给生效帧长；取 0.4s。
+    activeTicks: secondsToTicks(0.4),
+    recoveryTicks: secondsToTicks(1.3),
+    cooldownTicks: secondsToTicks(6.2),
+    damageMul: 1.6,
+    hitTag: 'GROUND',
+    tell: 'line',
+    phase: 'both',
+    weight: 2,
+    minRange: 0,
+    maxRange: 14,
+    travelDistance: 12,
+    chargeSpeed: 11.5,
+    knockback: 3.5,
+    ignoresDefRatio: 0.5,
+    blockStunTicks: secondsToTicks(1.8),
+    melee: true,
+  },
+];
+
+export const RHINO_KING_PROFILE: BossProfile = {
+  id: 'boss-rhino-king',
+  name: { zh: '破城重坦 · 裂地犀牛王', en: 'Siegebreaker · Rift Rhino King' },
+  passive: RHINO_KING_PASSIVE,
+  moves: RHINO_KING_MOVES,
+};
+
 export const BOSS_PROFILES: readonly BossProfile[] = [
   FROG_KING_PROFILE,
   TURTLE_KING_PROFILE,
   CROC_KING_PROFILE,
   EAGLE_KING_PROFILE,
+  SCORPION_KING_PROFILE,
+  RHINO_KING_PROFILE,
 ];
 
 export const BOSS_PROFILE_BY_ID: Readonly<Record<string, BossProfile>> = BOSS_PROFILES.reduce(
@@ -442,6 +601,41 @@ function normalizeMove(value: unknown): BossMoveDef | null {
   const slowTicks = finite(m.slowTicks, Number.NaN);
   if (Number.isFinite(slowTicks)) move.slowTicks = slowTicks;
   if (m.forcesLanding === true) move.forcesLanding = true;
+  if (m.melee === true) move.melee = true;
+  if (m.airborneOnly === true) move.airborneOnly = true;
+  const chargeSpeed = finite(m.chargeSpeed, Number.NaN);
+  if (Number.isFinite(chargeSpeed)) move.chargeSpeed = chargeSpeed;
+  const ignoresDefRatio = finite(m.ignoresDefRatio, Number.NaN);
+  if (Number.isFinite(ignoresDefRatio)) move.ignoresDefRatio = ignoresDefRatio;
+  const blockStunTicks = finite(m.blockStunTicks, Number.NaN);
+  if (Number.isFinite(blockStunTicks)) move.blockStunTicks = blockStunTicks;
+  if (typeof m.poison === 'object' && m.poison !== null) {
+    const poison = m.poison as Record<string, unknown>;
+    const dpsRatio = finite(poison.dpsRatio, Number.NaN);
+    const ticks = finite(poison.ticks, Number.NaN);
+    if (Number.isFinite(dpsRatio) && Number.isFinite(ticks)) {
+      move.poison = {
+        dpsRatio,
+        ticks: Math.max(0, Math.round(ticks)),
+        ...(Number.isFinite(finite(poison.maxStacks, Number.NaN))
+          ? { maxStacks: Math.max(1, Math.round(finite(poison.maxStacks, 1))) }
+          : {}),
+      };
+    }
+  }
+  if (typeof m.createsHazard === 'object' && m.createsHazard !== null) {
+    const zone = m.createsHazard as Record<string, unknown>;
+    const radius = finite(zone.radius, Number.NaN);
+    const ticks = finite(zone.ticks, Number.NaN);
+    const dpsRatio = finite(zone.dpsRatio, Number.NaN);
+    if (Number.isFinite(radius) && Number.isFinite(ticks) && Number.isFinite(dpsRatio)) {
+      move.createsHazard = {
+        radius: Math.max(0, radius),
+        ticks: Math.max(0, Math.round(ticks)),
+        dpsRatio,
+      };
+    }
+  }
 
   return move;
 }
@@ -546,6 +740,7 @@ export function stepBossMove(
   state: BossMoveState,
   input: BossTickInput,
   moveSet: readonly BossMoveDef[],
+  passive?: BossPassiveDef,
 ): BossTickOutput {
   const s = (typeof state === 'object' && state !== null ? state : {}) as Partial<BossMoveState>;
   const inp = (typeof input === 'object' && input !== null ? input : {}) as Partial<BossTickInput>;
@@ -579,13 +774,29 @@ export function stepBossMove(
     cooldown,
   });
 
+  // 制空循环：passive.airborneCycle + globalTick 驱动（每 6s 升空 3.5s）。
+  const cycle = passive?.airborneCycle;
+  const globalTick = Math.max(0, Math.round(finite(inp.globalTick, 0)));
+  let airborne = false;
+  let airborneTicksLeft = 0;
+  if (cycle && cycle.intervalTicks > 0 && cycle.durationTicks > 0) {
+    const at = globalTick % Math.max(1, Math.round(cycle.intervalTicks));
+    const duration = Math.max(0, Math.round(cycle.durationTicks));
+    if (at < duration) {
+      airborne = true;
+      airborneTicksLeft = duration - at;
+    }
+  }
+
+  const out = (
+    nextState: BossMoveState,
+    event: BossTickOutput['event'],
+    hit: BossTickOutput['hit'],
+  ): BossTickOutput => ({ state: nextState, event, hit, airborne, airborneTicksLeft });
+
   // 数据损坏 / 招式被移出集合：安全回到 idle。
   if (rawPhase !== 'idle' && !current) {
-    return {
-      state: idleState(),
-      event: { type: 'idle' },
-      hit: null,
-    };
+    return out(idleState(), { type: 'idle' }, null);
   }
 
   // ---- idle：选招 ----
@@ -596,28 +807,30 @@ export function stepBossMove(
       if ((cooldown[move.id] ?? 0) > 0) return;
       if (!inRange(move, distance)) return;
       if (!(move.weight > 0)) return;
+      // 升空：只允许非近战招与 airborneOnly 俯冲；地面：不允许 airborneOnly。
+      if (airborne) {
+        if (move.melee === true) return;
+      } else if (move.airborneOnly === true) {
+        return;
+      }
       candidates.push({ move, index });
     });
 
     const picked = pickWeighted(candidates, rngValue);
     if (!picked) {
-      return {
-        state: { ...idleState(), ticks: ticks + 1 },
-        event: { type: 'idle' },
-        hit: null,
-      };
+      return out({ ...idleState(), ticks: ticks + 1 }, { type: 'idle' }, null);
     }
 
-    return {
-      state: {
+    return out(
+      {
         moveId: picked.id,
         phase: 'telegraph',
         ticks: 0,
         cooldown,
       },
-      event: { type: 'telegraph', moveId: picked.id },
-      hit: null,
-    };
+      { type: 'telegraph', moveId: picked.id },
+      null,
+    );
   }
 
   const move = current;
@@ -626,45 +839,45 @@ export function stepBossMove(
   if (rawPhase === 'telegraph') {
     const nextTicks = ticks + 1;
     if (nextTicks >= Math.max(0, move.telegraphTicks)) {
-      return {
-        state: {
+      return out(
+        {
           moveId: move.id,
           phase: 'active',
           ticks: 0,
           cooldown,
         },
-        event: { type: 'active', moveId: move.id },
+        { type: 'active', moveId: move.id },
         // 只在进入 active 的第一 tick 产出一次 hit。
-        hit: hitOf(move, inp as BossTickInput, atk, onGround, playerY, distance),
-      };
+        hitOf(move, inp as BossTickInput, atk, onGround, playerY, distance),
+      );
     }
-    return {
-      state: { moveId: move.id, phase: 'telegraph', ticks: nextTicks, cooldown },
-      event: null,
-      hit: null,
-    };
+    return out(
+      { moveId: move.id, phase: 'telegraph', ticks: nextTicks, cooldown },
+      null,
+      null,
+    );
   }
 
   // ---- active：走完进入 recovery（后续 active tick 不再命中）----
   if (rawPhase === 'active') {
     const nextTicks = ticks + 1;
     if (nextTicks >= Math.max(1, move.activeTicks)) {
-      return {
-        state: {
+      return out(
+        {
           moveId: move.id,
           phase: 'recovery',
           ticks: 0,
           cooldown,
         },
-        event: { type: 'recovery', moveId: move.id },
-        hit: null,
-      };
+        { type: 'recovery', moveId: move.id },
+        null,
+      );
     }
-    return {
-      state: { moveId: move.id, phase: 'active', ticks: nextTicks, cooldown },
-      event: null,
-      hit: null,
-    };
+    return out(
+      { moveId: move.id, phase: 'active', ticks: nextTicks, cooldown },
+      null,
+      null,
+    );
   }
 
   // ---- recovery：走完回到 idle，招式进入 CD ----
@@ -674,20 +887,20 @@ export function stepBossMove(
       ...cooldown,
       [move.id]: Math.max(0, move.cooldownTicks),
     };
-    return {
-      state: {
+    return out(
+      {
         moveId: null,
         phase: 'idle',
         ticks: 0,
         cooldown: nextCooldown,
       },
-      event: { type: 'idle', moveId: move.id },
-      hit: null,
-    };
+      { type: 'idle', moveId: move.id },
+      null,
+    );
   }
-  return {
-    state: { moveId: move.id, phase: 'recovery', ticks: nextTicks, cooldown },
-    event: null,
-    hit: null,
-  };
+  return out(
+    { moveId: move.id, phase: 'recovery', ticks: nextTicks, cooldown },
+    null,
+    null,
+  );
 }

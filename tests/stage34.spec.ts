@@ -31,7 +31,7 @@ describe('1-3 / 1-4 关卡数据与 BOSS 招式', () => {
       name: '苍穹裁决者 · 疾风鹰王',
       unlocked: true,
     });
-    expect(LEVEL_DIRECTORY.slice(4).every((l) => !l.unlocked)).toBe(true);
+    expect(LEVEL_DIRECTORY.slice(6).every((l) => !l.unlocked)).toBe(true);
   });
 
   it('1-3：42m 赛道、鳄鱼系遭遇与 BOSS 顺序正确，掉落均存在', () => {
