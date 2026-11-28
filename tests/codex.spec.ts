@@ -3,6 +3,7 @@ import {
   CODEX_BY_ID,
   CODEX_ENTRIES,
   CODEX_MILESTONES,
+  PART_BY_ID,
   CODEX_TOTAL,
   ENEMY_KIND_TO_CODEX,
   claimCodexMilestone,
@@ -19,7 +20,7 @@ function saveWithSeen(ids: string[]): EconomySave {
 }
 
 describe('codex（万象进化秘典）', () => {
-  it('22 种：cell 2 / animal 11 / mech 1 / boss 8；6 条成稿非空，其余留空', () => {
+  it('22 种：cell 2 / animal 11 / mech 1 / boss 8；文案全非空，零件 id 均存在', () => {
     expect(CODEX_TOTAL).toBe(22);
     expect(CODEX_ENTRIES).toHaveLength(22);
     const count = (category: string) => CODEX_ENTRIES.filter((e) => e.category === category).length;
@@ -29,22 +30,15 @@ describe('codex（万象进化秘典）', () => {
     expect(count('boss')).toBe(8);
     expect(new Set(CODEX_ENTRIES.map((e) => e.id)).size).toBe(22);
 
-    const finalized = [
-      'amoeba',
-      'paramecium',
-      'boss_frog_king',
-      'boss_turtle_king',
-      'boss_scorpion_king',
-      'boss_mech_chicken',
-    ];
-    for (const id of finalized) {
-      expect(CODEX_BY_ID[id].quip.length).toBeGreaterThan(0);
-      expect(CODEX_BY_ID[id].fact.length).toBeGreaterThan(0);
-    }
     for (const entry of CODEX_ENTRIES) {
-      if (finalized.includes(entry.id)) continue;
-      expect(entry.quip).toBe('');
-      expect(entry.fact).toBe('');
+      expect(entry.name.zh.length).toBeGreaterThan(0);
+      expect(entry.name.en.length).toBeGreaterThan(0);
+      expect(entry.quip.length).toBeGreaterThan(0);
+      expect(entry.fact.length).toBeGreaterThan(0);
+      expect(entry.relatedParts.length).toBeGreaterThan(0);
+      for (const partId of entry.relatedParts) {
+        expect(PART_BY_ID[partId]).toBeDefined();
+      }
     }
   });
 
