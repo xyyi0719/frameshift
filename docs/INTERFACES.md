@@ -1,6 +1,6 @@
 # 接口定义 · Interfaces v0.1
 
-> 配套 `docs/DESIGN.md`。**v0.2（2026-11-28）**：按 P-067 改为全自动战斗，移除玩家指令通道。
+> 配套 `docs/DESIGN.md`。**v0.2（2026-11-28）**：按 P-071 改为全自动战斗，移除玩家指令通道。
 >
 > 本文回答两个问题：
 > **A. 这个游戏的数据/系统接口怎么定？**（配置表、运行时类型、战斗协议）
@@ -148,7 +148,7 @@ interface BattleSide {
   spawnX: number;             // 逻辑坐标
 }
 
-/** 战斗输入：由 autoPilot 逐帧产生（P-067 全自动，玩家不再直接下指令）。
+/** 战斗输入：由 autoPilot 逐帧产生（P-071 全自动，玩家不再直接下指令）。
  *  仍然保持"可重放"：同一 state 序列必产出同一输入序列。 */
 interface PilotInput {
   right: boolean; left: boolean; jump: boolean;
@@ -186,7 +186,7 @@ interface BattleResult {
 // 纯函数，同输入必同输出，无副作用
 function simulate(cfg: BattleConfig, cmds: BattleCommand[]): BattleResult;
 
-// 自动行为引擎（P-067）：读取只读状态，产出该帧输入
+// 自动行为引擎（P-071）：读取只读状态，产出该帧输入
 function autoPilot(state: PilotState): PilotInput;
 ```
 
