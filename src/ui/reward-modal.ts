@@ -67,6 +67,8 @@ export class RewardModal {
   private readonly progressEl: HTMLElement;
   private readonly gridEl: HTMLElement;
   private onPick: ((option: LootOption) => void) | null = null;
+  private readonly rerollBtn: HTMLButtonElement;
+  private rerollHandler: (() => { options: readonly LootOption[]; remaining: number } | null) | null = null;
 
   constructor(host: HTMLElement) {
     this.el = el('div', 'reward-backdrop');
@@ -81,7 +83,17 @@ export class RewardModal {
     this.subEl = el('p', 'reward-sub', '选 1 项；零件会立刻装备，汲取选项立即生效。');
     this.gridEl = el('div', 'reward-grid');
 
-    this.box.append(this.eyebrowEl, head, this.subEl, this.gridEl);
+    this.rerollBtn = el('button', 'reward-reroll-btn', '重随');
+    this.rerollBtn.type = 'button';
+    this.rerollBtn.hidden = true;
+    this.rerollBtn.addEventListener('click', () => {
+      const next = this.rerollHandler?.();
+      if (!next) return;
+      this.rerollBtn.textContent = `重随 · 剩余 ${next.remaining}`;
+      this.rerollBtn.disabled = next.remaining <= 0;
+      this.renderOptions(next.options);
+    });
+    this.box.append(this.eyebrowEl, head, this.subEl, this.gridEl, this.rerollBtn);
     this.el.append(this.box);
     host.appendChild(this.el);
   }
@@ -92,8 +104,15 @@ export class RewardModal {
     total: number,
     options: readonly LootOption[],
     onPick: (option: LootOption) => void,
+    reroll?: { remaining: number; handler: () => { options: readonly LootOption[]; remaining: number } | null },
   ): void {
     this.onPick = onPick;
+    this.rerollHandler = reroll?.handler ?? null;
+    this.rerollBtn.hidden = !reroll;
+    if (reroll) {
+      this.rerollBtn.textContent = `重随 · 剩余 ${reroll.remaining}`;
+      this.rerollBtn.disabled = reroll.remaining <= 0;
+    }
     const boss = round >= total;
     this.box.classList.toggle('boss-loot', boss);
     this.el.classList.toggle('boss-loot', boss);
@@ -106,6 +125,11 @@ export class RewardModal {
       ? '第 3 次战利品：金边掉落，挑 1 件零件或汲取转化后立即继续推进。'
       : '短战利品结算：选 1 项后立刻回到自动推进。';
 
+    this.renderOptions(options);
+    this.el.hidden = false;
+  }
+
+  private renderOptions(options: readonly LootOption[]): void {
     this.gridEl.replaceChildren();
     for (const opt of options) {
       if (opt.kind === 'part' && opt.def) {
@@ -114,8 +138,6 @@ export class RewardModal {
         this.gridEl.append(this.conversionCard(opt));
       }
     }
-
-    this.el.hidden = false;
   }
 
   private partCard(opt: LootOption, def: PartDef): HTMLElement {
@@ -170,5 +192,6 @@ export class RewardModal {
     this.el.hidden = true;
     this.el.classList.remove('boss-loot');
     this.onPick = null;
+    this.rerollHandler = null;
   }
 }

@@ -133,6 +133,8 @@ export interface StageBattleCallbacks {
     bankedSource: number,
   ) => SettleOutcome & { firstClear: boolean; baseSource: number; starBonus: number };
   onStageFail: (elapsedSec: number, bankedSource: number) => void;
+  onCodexEncounter: (enemyId: string) => { name: { zh: string }; fact: string } | null;
+  onCodexDefeat: (enemyId: string) => void;
   onGoAssembly: () => void;
   onGoLevelSelect: () => void;
   onRetry: () => void;
@@ -176,6 +178,7 @@ export class StageBattleArena {
   private readonly lootProgress: HTMLElement;
   private readonly minimapTitle: HTMLElement;
   private readonly minimapFlag: HTMLElement;
+  private readonly battleSource: HTMLElement;
   private readonly resultEyebrow: HTMLElement;
   private readonly retryBtn: HTMLButtonElement;
 
@@ -217,6 +220,10 @@ export class StageBattleArena {
   private readonly resultTitle: HTMLElement;
   private readonly resultSub: HTMLElement;
   private readonly resultStats: HTMLElement;
+  private readonly codexStrip: HTMLElement;
+  private readonly codexBadge: HTMLElement;
+  private codexBadgeTimer: number | null = null;
+  private newCodex: { name: string; fact: string }[] = [];
 
   private active = false;
   private paused = false;
@@ -322,7 +329,8 @@ export class StageBattleArena {
     const mmHead = el('div', 'minimap-head');
     this.minimapTitle = el('span', 'minimap-title', '第 1 关小地图');
     this.minimapFlag = el('span', 'minimap-flag-label', '终点 36m');
-    mmHead.append(this.minimapTitle, this.minimapFlag);
+    this.battleSource = el('span', 'battle-source', '源质 0');
+    mmHead.append(this.minimapTitle, this.battleSource, this.minimapFlag);
     this.minimapTrack = el('div', 'minimap-track');
     const line = el('div', 'minimap-rail');
     const finishMark = el('span', 'minimap-finish', '终');
@@ -444,6 +452,9 @@ export class StageBattleArena {
     this.resultTitle = el('h2', 'result-title', '');
     this.resultSub = el('p', 'result-sub', '');
     this.resultStats = el('div', 'result-stats');
+    this.codexStrip = el('div', 'codex-result-strip');
+    this.codexBadge = el('div', 'codex-new-badge');
+    this.codexBadge.hidden = true;
     const actions = el('div', 'result-actions');
     const toAsm = el('button', 'btn primary', '回装配车间改装');
     toAsm.type = 'button';
@@ -455,7 +466,7 @@ export class StageBattleArena {
     this.retryBtn.type = 'button';
     this.retryBtn.addEventListener('click', () => this.cb.onRetry());
     actions.append(toAsm, toDir, this.retryBtn);
-    card.append(this.resultTitle, this.resultSub, this.resultStats, actions);
+    card.append(this.resultTitle, this.resultSub, this.resultStats, this.codexStrip, actions);
     this.resultModal.append(card);
 
     this.el.append(
@@ -463,6 +474,7 @@ export class StageBattleArena {
       this.hud,
       this.bioBanner,
       this.bossTellLabel,
+      this.codexBadge,
       this.touchControls,
       this.focusCard,
       this.autoBar,
@@ -527,6 +539,9 @@ export class StageBattleArena {
     this.updateControlHud();
     this.lootServed = 0;
     this.bankedSource = 0;
+    this.newCodex = [];
+    this.codexBadge.hidden = true;
+    this.codexStrip.replaceChildren();
     this.tutorialStep = 'move';
     this.tutorialStepAt = 0;
     this.tutorialSteps = 0;
@@ -710,6 +725,21 @@ export class StageBattleArena {
 
   private finishTutorial(): void {
     this.setTutorialStep('done');
+  }
+
+  private showCodexBadge(name: string): void {
+    if (this.codexBadgeTimer !== null) window.clearTimeout(this.codexBadgeTimer);
+    this.codexBadge.replaceChildren(
+      el('b', '', '新收录！'),
+      el('span', '', `${name} · 进化秘典 +1`),
+    );
+    this.codexBadge.hidden = false;
+    this.codexBadge.classList.add('show');
+    this.codexBadgeTimer = window.setTimeout(() => {
+      this.codexBadge.classList.remove('show');
+      this.codexBadge.hidden = true;
+      this.codexBadgeTimer = null;
+    }, 2500);
   }
 
   private showBioFact(tag: string, fact: string): void {
@@ -1268,6 +1298,7 @@ export class StageBattleArena {
 
   private onEnemyDefeated(en: ActiveEnemy): void {
     en.alive = false;
+    this.cb.onCodexDefeat(en.def.id);
     en.model.setDown(true);
     en.dotEl.classList.add('dead');
     this.spawnCallout(en.model, en.def.isBoss ? 'BOSS 击倒！' : '击败！', 'combo');
@@ -1554,6 +1585,11 @@ export class StageBattleArena {
       if (!en.awake && dist <= 8.5) {
         en.awake = true;
         this.showBioFact(en.def.bioTag, en.def.bioFact);
+        const codex = this.cb.onCodexEncounter(en.def.id);
+        if (codex) {
+          this.newCodex.push({ name: codex.name.zh, fact: codex.fact });
+          this.showCodexBadge(codex.name.zh);
+        }
       }
       if (!en.awake) continue;
 
@@ -1974,9 +2010,25 @@ export class StageBattleArena {
     this.addStat('三星条件', this.threeStarCondition(), 'note');
     this.addStat('剩余生命', `${Math.ceil(this.p.hp)} HP`);
     this.addStat('源质总计', `+${outcome.sourceDelta}`, 'source');
-    this.addStat(outcome.firstClear ? '首通源质' : '重复通关', `+${outcome.baseSource}`, 'source');
-    if (outcome.starBonus > 0) this.addStat('三星奖励', `+${outcome.starBonus}`, 'source');
-    if (this.bankedSource > 0) this.addStat('暂存落袋', `+${this.bankedSource}`, 'source');
+    if (outcome.breakdown.firstClear > 0) this.addStat('首通源质', `+${outcome.breakdown.firstClear}`, 'source');
+    if (outcome.breakdown.repeat > 0) this.addStat('重复通关', `+${outcome.breakdown.repeat}`, 'source');
+    if (outcome.breakdown.banked > 0) this.addStat('提纯落袋', `+${outcome.breakdown.banked}`, 'source');
+    if (outcome.starChest) {
+      this.addStat('新星箱', `${outcome.starChest.threshold}★ · +${outcome.starChest.source}（待领取）`, 'source');
+    }
+    this.addStat('第一卷星数', `${outcome.totalStars} / 24`);
+    this.codexStrip.replaceChildren();
+    if (this.newCodex.length > 0) {
+      this.codexStrip.append(el('div', 'codex-strip-title', '本关新收录科普卡'));
+      const row = el('div', 'codex-strip-cards');
+      for (const entry of this.newCodex.slice(0, 3)) {
+        const card = el('div', 'codex-strip-card');
+        card.append(el('b', '', entry.name));
+        if (entry.fact) card.append(el('span', '', entry.fact));
+        row.append(card);
+      }
+      this.codexStrip.append(row);
+    }
     this.resultModal.hidden = false;
   }
 
@@ -2115,6 +2167,10 @@ export class StageBattleArena {
     jumpPad.addEventListener('pointerleave', (ev) => {
       if (ev.buttons === 0) jumpUp();
     });
+  }
+
+  setSourceValue(source: number): void {
+    this.battleSource.textContent = `源质 ${source}`;
   }
 
   stop(): void {

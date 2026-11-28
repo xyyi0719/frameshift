@@ -65,6 +65,8 @@ export interface TitleCallbacks {
   onStartAssembly: () => void;
   onGoLevelSelect: () => void;
   onResetRun: () => void;
+  onOpenCodex: () => void;
+  onOpenStore: () => void;
 }
 
 export class TitleScreen {
@@ -98,8 +100,14 @@ export class TitleScreen {
     const resetBtn = el('button', 'btn ghost title-sec-btn', '重置肉鸽存档');
     resetBtn.type = 'button';
     resetBtn.addEventListener('click', () => cb.onResetRun());
+    const codexBtn = el('button', 'btn ghost title-sec-btn', '万象进化秘典');
+    codexBtn.type = 'button';
+    codexBtn.addEventListener('click', () => cb.onOpenCodex());
+    const storeBtn = el('button', 'btn ghost title-sec-btn', '源质商店');
+    storeBtn.type = 'button';
+    storeBtn.addEventListener('click', () => cb.onOpenStore());
 
-    actions.append(startBtn, selectBtn, resetBtn);
+    actions.append(startBtn, selectBtn, codexBtn, storeBtn, resetBtn);
 
     this.statusEl = el('div', 'title-status', '按 F3 查看性能 · 进入关卡后自动战斗，不用碰键盘');
     this.sourceEl = el('div', 'title-source', '原初源质 0');
@@ -130,12 +138,16 @@ export interface LevelSelectCallbacks {
   onBackToAssembly: () => void;
   onBackToTitle: () => void;
   onEnterLevel: (level: LevelDirectoryItem) => void;
+  onOpenCodex: () => void;
+  onOpenStore: () => void;
+  onClaimStarChest: (stars: number) => string | null;
 }
 
 export class LevelSelectScreen {
   readonly el: HTMLElement;
   private readonly gridEl: HTMLElement;
   private readonly chickBriefEl: HTMLElement;
+  private readonly starBarEl: HTMLElement;
 
   constructor(host: HTMLElement, private readonly cb: LevelSelectCallbacks) {
     this.el = el('section', 'level-select-screen');
@@ -149,7 +161,13 @@ export class LevelSelectScreen {
     const backHome = el('button', 'btn ghost', '主页面');
     backHome.type = 'button';
     backHome.addEventListener('click', () => cb.onBackToTitle());
-    navLeft.append(backAsm, backHome);
+    const codexBtn = el('button', 'btn ghost', '万象进化秘典');
+    codexBtn.type = 'button';
+    codexBtn.addEventListener('click', () => cb.onOpenCodex());
+    const storeBtn = el('button', 'btn ghost', '源质商店');
+    storeBtn.type = 'button';
+    storeBtn.addEventListener('click', () => cb.onOpenStore());
+    navLeft.append(backAsm, backHome, codexBtn, storeBtn);
 
     const titleBox = el('div', 'level-select-title-box');
     titleBox.append(
@@ -160,13 +178,32 @@ export class LevelSelectScreen {
     this.chickBriefEl = el('div', 'level-chick-brief', '当前出战小鸡已就绪');
     header.append(navLeft, titleBox, this.chickBriefEl);
 
+    this.starBarEl = el('div', 'star-chest-bar');
     this.gridEl = el('div', 'level-grid');
-    this.el.append(header, this.gridEl);
+    this.el.append(header, this.starBarEl, this.gridEl);
     host.appendChild(this.el);
   }
 
-  render(briefText: string, stage1Cleared: boolean): void {
+  render(briefText: string, stage1Cleared: boolean, stars = 0, claimed: readonly string[] = []): void {
     this.chickBriefEl.textContent = briefText;
+    this.starBarEl.replaceChildren();
+    this.starBarEl.append(el('span', 'star-total', `第一卷总星数 ${stars} / 24`));
+    for (const tier of [
+      { stars: 8, source: 120 },
+      { stars: 16, source: 180 },
+      { stars: 24, source: 300 },
+    ]) {
+      const done = claimed.includes(String(tier.stars));
+      const btn = el('button', `star-chest ${stars >= tier.stars ? (done ? 'claimed' : 'ready') : 'locked'}`);
+      btn.type = 'button';
+      btn.disabled = stars < tier.stars || done;
+      btn.textContent = done ? `${tier.stars}★ 已领取` : `${tier.stars}★ · +${tier.source}`;
+      btn.addEventListener('click', () => {
+        const error = this.cb.onClaimStarChest(tier.stars);
+        if (error) btn.title = error;
+      });
+      this.starBarEl.append(btn);
+    }
     this.gridEl.replaceChildren();
 
     for (const item of runtimeDirectory()) {

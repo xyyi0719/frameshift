@@ -20,13 +20,6 @@ import {
   countParts,
   createCreature,
   buildLootOptions,
-  settleStage,
-  loadSave,
-  writeSave,
-  removeSave,
-  SOURCE_FIRST_CLEAR,
-  SOURCE_REPEAT_CLEAR,
-  SOURCE_THREE_STAR_BONUS,
   deriveStats,
   synergyNotes,
   type Creature,
@@ -38,6 +31,24 @@ import {
   type LootOption,
   type SettleOutcome,
 } from '../core';
+import { CodexScreen, StoreScreen } from './meta-screens';
+import {
+  claimCodexMilestone,
+  claimStarChest,
+  codexIdForEnemy,
+  loadMetaSave,
+  purchaseConvenienceMeta,
+  recordDefeat,
+  recordEncounter,
+  settleStageMeta,
+  startingPickParts,
+  totalStars,
+  writeMetaSave,
+  CODEX_BY_ID,
+  type CodexEntry,
+  type ConvenienceItem,
+  type MetaSave,
+} from './meta-store';
 import { ChickModel } from '../render3d/chick';
 import { SceneView } from '../render3d/scene';
 import { el } from './dom';
@@ -130,8 +141,13 @@ export class App {
   private stage1Cleared = false;
   private currentStageNumber = 1;
   private readonly clearedStages = new Set<number>();
+  private meta: MetaSave = loadMetaSave();
   private source = 0;
   private clearedLevels: Record<string, { stars?: number; cleared?: boolean }> = {};
+  private rerollRemaining = 0;
+  private readonly codexScreen: CodexScreen;
+  private readonly storeScreen: StoreScreen;
+  private metaOverlay: 'codex' | 'store' | null = null;
   private sourceChip!: HTMLElement;
   private lootSeed = 0x51c4b1;
   private stats: CreatureStats;
@@ -177,16 +193,19 @@ export class App {
     this.undoBtn.disabled = true;
     this.undoBtn.addEventListener('click', () => this.undo());
 
-    this.catalogBtn = el('button', 'btn ghost', '生物图鉴');
+    this.catalogBtn = el('button', 'btn ghost', '进化秘典');
     this.catalogBtn.type = 'button';
-    this.catalogBtn.addEventListener('click', () => this.toggleCatalog());
+    this.catalogBtn.addEventListener('click', () => this.openCodex());
 
     const toSelectBtn = el('button', 'btn primary fight-btn', '选择关卡 →');
     toSelectBtn.type = 'button';
     toSelectBtn.addEventListener('click', () => this.goScreen('select'));
 
     this.sourceChip = el('span', 'source-chip', '源质 0');
-    actions.append(this.sourceChip, this.undoBtn, this.catalogBtn, toSelectBtn);
+    const storeBtn = el('button', 'btn ghost', '源质商店');
+    storeBtn.type = 'button';
+    storeBtn.addEventListener('click', () => this.openStore());
+    actions.append(this.sourceChip, this.undoBtn, this.catalogBtn, storeBtn, toSelectBtn);
     this.topbar.append(brand, statsHost, actions);
     root.append(this.topbar);
 
@@ -262,6 +281,8 @@ export class App {
       onStartAssembly: () => this.goScreen('assembly'),
       onGoLevelSelect: () => this.goScreen('select'),
       onResetRun: () => this.resetRoguelikeRun(),
+      onOpenCodex: () => this.openCodex(),
+      onOpenStore: () => this.openStore(),
     });
 
     // ---------- 4. 页面 3：关卡目录页（1 ~ 6 关） ----------
@@ -271,6 +292,9 @@ export class App {
       onEnterLevel: (item) => {
         if (item.unlocked) this.enterStage(item.number);
       },
+      onOpenCodex: () => this.openCodex(),
+      onOpenStore: () => this.openStore(),
+      onClaimStarChest: (stars) => this.claimStarChest(stars),
     });
 
     // ---------- 5. 页面 4：全屏 2.5D/3D 推图关卡 ----------
@@ -278,13 +302,25 @@ export class App {
       onRequestLoot: (encounter, round, onPicked) => this.openLootModal(encounter, round, onPicked),
       onStageClear: (elapsed, stars, bankedSource) => this.settleClear(stars, bankedSource),
       onStageFail: () => this.saveEconomy(),
+      onCodexEncounter: (enemyId) => this.recordCodexEncounter(enemyId),
+      onCodexDefeat: (enemyId) => this.recordCodexDefeat(enemyId),
       onGoAssembly: () => this.goScreen('assembly'),
       onGoLevelSelect: () => this.goScreen('select'),
-      onRetry: () => this.enterStage(this.currentStageNumber, false),
+      onRetry: () => this.enterStage(this.currentStageNumber, false, false),
     });
 
     // 战后随机三选一弹窗 + F3 性能面板 + 转场层 + Toast
     this.rewardModal = new RewardModal(root);
+    this.codexScreen = new CodexScreen(root, {
+      onBack: () => this.closeMetaOverlay(),
+      onClaimMilestone: (count) => this.claimMilestone(count),
+      onOpenStore: () => this.openStore(),
+    });
+    this.storeScreen = new StoreScreen(root, {
+      onBack: () => this.closeMetaOverlay(),
+      onOpenCodex: () => this.openCodex(),
+      onPurchase: (item) => this.purchase(item),
+    });
     this.perf = new PerfPanel(root, {
       onAddLegs: () => this.loadDemoCombo('thorn_turtle'),
       onAddWings: () => this.loadDemoCombo('rocket_headbutt'),
@@ -296,9 +332,9 @@ export class App {
 
     window.addEventListener('keydown', this.onGlobalKey);
 
-    const savedEconomy = loadSave(localStorage);
-    this.source = savedEconomy.source;
-    this.clearedLevels = { ...savedEconomy.clearedLevels };
+    this.meta = loadMetaSave();
+    this.source = this.meta.source;
+    this.clearedLevels = { ...this.meta.clearedLevels };
     for (const key of Object.keys(this.clearedLevels)) {
       if (this.clearedLevels[key]?.cleared) this.clearedStages.add(Number(key.split('-')[1]));
     }
@@ -322,7 +358,15 @@ export class App {
     this.transition.run(() => this.applyScreenImmediate(next), banners[next]);
   }
 
-  private enterStage(stageNumber: number, withBanner = true): void {
+  private enterStage(stageNumber: number, withBanner = true, offerStartingPick = true): void {
+    if (offerStartingPick && this.meta.conveniences.startingPick) {
+      this.openStartingPick(() => this.enterStageNow(stageNumber, withBanner));
+      return;
+    }
+    this.enterStageNow(stageNumber, withBanner);
+  }
+
+  private enterStageNow(stageNumber: number, withBanner: boolean): void {
     this.lootSeed = 0x51c4b1;
     this.currentStageNumber = stageNumber;
     const stage = runtimeForStage(stageNumber);
@@ -348,7 +392,51 @@ export class App {
         }
       }
       this.battle.start(stage, this.stats, stageNumber === 1, { mechPartCount, maxPartLevel });
+      this.battle.setSourceValue(this.source);
+      this.rerollRemaining = this.meta.conveniences.rerollLevel;
     }, banner);
+  }
+
+  private openStartingPick(onDone: () => void): void {
+    const backdrop = el('div', 'starting-pick-backdrop');
+    const card = el('div', 'starting-pick-card');
+    const head = el('div', 'starting-pick-head');
+    head.append(el('div', 'eyebrow', 'STARTING PICK · 开局自选'), el('h3', '', '选 1 件 Tier 1 基础零件带入本关'));
+    const grid = el('div', 'starting-pick-grid');
+    const close = (): void => { backdrop.remove(); };
+    const pick = (def: PartDef): void => {
+      this.ownedIds.add(def.id);
+      const res = applyEdit(this.creature, { type: 'equipOrUpgrade', slot: def.slot, defId: def.id });
+      if (res.ok) {
+        this.creature = res.creature;
+        this.stats = res.stats;
+        this.meta = {
+          ...this.meta,
+          conveniences: { ...this.meta.conveniences, startingPickId: def.id },
+        };
+        writeMetaSave(this.meta);
+        this.refresh();
+      }
+      close();
+      onDone();
+    };
+    const parts = startingPickParts().slice(0, 18);
+    for (const def of parts) {
+      const btn = el('button', 'starting-pick-item');
+      btn.type = 'button';
+      btn.append(
+        el('b', '', def.name.zh),
+        el('span', '', `${def.slot} · Tier ${def.tier}`),
+      );
+      btn.addEventListener('click', () => pick(def));
+      grid.append(btn);
+    }
+    const skip = el('button', 'btn ghost', '跳过本关自选');
+    skip.type = 'button';
+    skip.addEventListener('click', () => { close(); onDone(); });
+    card.append(head, grid, skip);
+    backdrop.append(card);
+    this.root.append(backdrop);
   }
 
   private applyScreenImmediate(next: AppScreen): void {
@@ -375,12 +463,7 @@ export class App {
       this.player.setDown(false);
     }
 
-    if (next === 'select') {
-      this.levelSelectScreen.render(
-        `出战小鸡：HP ${this.stats.hp} · ATK ${this.stats.atk} · DEF ${this.stats.def} · 已装 ${countParts(this.creature)} 项`,
-        this.stage1Cleared,
-      );
-    }
+    if (next === 'select') this.renderSelectScreen();
     this.titleScreen.setSummary(this.ownedIds.size, this.stage1Cleared);
     this.refresh();
   }
@@ -391,13 +474,26 @@ export class App {
     onPicked: (option: LootOption, nextStats: CreatureStats) => void,
   ): void {
     const pool = encounter.dropPool ?? [];
-    const seed = (this.lootSeed ^ Math.round(encounter.spawnX * 1000) ^ (round * 2654435761)) >>> 0;
+    let seed = (this.lootSeed ^ Math.round(encounter.spawnX * 1000) ^ (round * 2654435761)) >>> 0;
     this.lootSeed = (Math.imul(this.lootSeed, 1664525) + 1013904223) >>> 0;
-    const options = buildLootOptions(this.creature, pool, {
+    const makeOptions = (): LootOption[] => buildLootOptions(this.creature, pool, {
       seed,
       round,
       isBoss: round === 3,
     });
+    let remaining = this.rerollRemaining;
+    const options = makeOptions();
+    const reroll = remaining > 0 ? {
+      remaining,
+      handler: () => {
+        if (remaining <= 0) return null;
+        remaining -= 1;
+        this.rerollRemaining = remaining;
+        this.lootSeed = (Math.imul(this.lootSeed, 1664525) + 1013904223) >>> 0;
+        seed = (this.lootSeed ^ Math.round(encounter.spawnX * 1000) ^ ((round + 1) * 2654435761)) >>> 0;
+        return { options: makeOptions(), remaining };
+      },
+    } : undefined;
     this.rewardModal.open(encounter.name, round, 3, options, (option) => {
       if (option.kind === 'part' && option.def) {
         const def = option.def;
@@ -425,45 +521,135 @@ export class App {
       }
       this.refresh();
       onPicked(option, this.stats);
-    });
+    }, reroll);
   }
 
-  private settleClear(stars: number, bankedSource: number): SettleOutcome & { firstClear: boolean; baseSource: number; starBonus: number } {
+  private settleClear(
+    stars: number,
+    bankedSource: number,
+  ): SettleOutcome & { firstClear: boolean; baseSource: number; starBonus: number; newStarChests: number[] } {
     const stage = runtimeForStage(this.currentStageNumber);
-    const previous = this.clearedLevels[stage.id];
-    const firstClear = !previous?.cleared;
-    const outcome = settleStage(
-      stage.id,
-      { cleared: true, stars, bankedSource, firstClear },
-      { source: this.source, clearedLevels: this.clearedLevels },
-    );
-    const previousStars = previous?.stars ?? 0;
-    const baseSource = firstClear ? SOURCE_FIRST_CLEAR : SOURCE_REPEAT_CLEAR;
-    const starBonus = stars >= 3 && previousStars < 3 ? SOURCE_THREE_STAR_BONUS : 0;
-    this.source += outcome.sourceDelta;
-    this.clearedLevels = {
-      ...this.clearedLevels,
-      [stage.id]: {
-        cleared: true,
-        stars: Math.max(previous?.stars ?? 0, outcome.stars),
-      },
-    };
+    const result = settleStageMeta(stage.id, { stars, bankedSource }, this.meta);
+    this.meta = result.save;
+    this.source = this.meta.source;
+    this.clearedLevels = { ...this.meta.clearedLevels };
     this.clearedStages.add(this.currentStageNumber);
     this.stage1Cleared = this.clearedStages.has(1);
-    this.saveEconomy();
+    this.battle.setSourceValue(this.source);
+    writeMetaSave(this.meta);
     this.titleScreen.setSummary(this.ownedIds.size, this.stage1Cleared);
     this.refreshSourceUI();
-    return { ...outcome, firstClear, baseSource, starBonus };
+    return {
+      ...result.outcome,
+      firstClear: result.outcome.breakdown.firstClear > 0,
+      baseSource: result.outcome.breakdown.firstClear,
+      starBonus: 0,
+      newStarChests: result.outcome.starChest ? [result.outcome.starChest.threshold] : [],
+    };
   }
 
   private saveEconomy(): void {
-    writeSave(localStorage, { source: this.source, clearedLevels: this.clearedLevels });
+    this.meta = {
+      ...this.meta,
+      source: this.source,
+      clearedLevels: this.clearedLevels,
+    };
+    writeMetaSave(this.meta);
     this.refreshSourceUI();
   }
+
+  private openCodex(): void {
+    this.metaOverlay = 'codex';
+    this.codexScreen.open(this.meta);
+    this.storeScreen.close();
+  }
+
+  private openStore(): void {
+    this.metaOverlay = 'store';
+    this.storeScreen.open(this.meta);
+    this.codexScreen.close();
+  }
+
+  private closeMetaOverlay(): void {
+    this.metaOverlay = null;
+    this.codexScreen.close();
+    this.storeScreen.close();
+    this.refreshSourceUI();
+  }
+
+  private claimMilestone(count: number): string | null {
+    const result = claimCodexMilestone(this.meta, count);
+    if (result.error) return result.error;
+    this.meta = result.save;
+    this.source = this.meta.source;
+    writeMetaSave(this.meta);
+    this.metaSourceUpdated();
+    return null;
+  }
+
+  private claimStarChest(stars: number): string | null {
+    const result = claimStarChest(this.meta, stars);
+    if (result.error) return result.error;
+    this.meta = result.save;
+    this.source = this.meta.source;
+    writeMetaSave(this.meta);
+    this.metaSourceUpdated();
+    this.renderSelectScreen();
+    return null;
+  }
+
+  private purchase(item: ConvenienceItem): string | null {
+    const result = purchaseConvenienceMeta(this.meta, item);
+    if (result.error) return result.error;
+    this.meta = result.save;
+    this.source = this.meta.source;
+    writeMetaSave(this.meta);
+    this.metaSourceUpdated();
+    return null;
+  }
+
+  private metaSourceUpdated(): void {
+    this.refreshSourceUI();
+    this.codexScreen.setSave(this.meta);
+    this.storeScreen.setSave(this.meta);
+    this.renderSelectScreen();
+  }
+
+  private recordCodexEncounter(enemyId: string): CodexEntry | null {
+    const result = recordEncounter(this.meta, enemyId);
+    this.meta = result.save;
+    writeMetaSave(this.meta);
+    this.codexScreen.setSave(this.meta);
+    return result.isNewSpecies ? CODEX_BY_ID[codexIdForEnemy(enemyId) ?? ''] ?? null : null;
+  }
+
+  private recordCodexDefeat(enemyId: string): void {
+    const result = recordDefeat(this.meta, enemyId);
+    this.meta = result.save;
+    writeMetaSave(this.meta);
+    this.codexScreen.setSave(this.meta);
+  }
+
 
   private refreshSourceUI(): void {
     if (this.sourceChip) this.sourceChip.textContent = `源质 ${this.source}`;
     this.titleScreen?.setSource(this.source);
+    this.codexScreen?.setSave(this.meta);
+    this.storeScreen?.setSave(this.meta);
+  }
+
+  private selectBrief(): string {
+    return `出战小鸡：HP ${this.stats.hp} · ATK ${this.stats.atk} · DEF ${this.stats.def} · 已装 ${countParts(this.creature)} 项 · 源质 ${this.source}`;
+  }
+
+  private renderSelectScreen(): void {
+    if (!this.levelSelectScreen) return;
+    this.levelSelectScreen.render(
+      this.selectBrief(),
+      this.stage1Cleared,
+      totalStars(this.meta),
+      this.meta.starChestsClaimed,
+    );
   }
 
   /* ==========================================================================
@@ -701,7 +887,9 @@ export class App {
     this.source = 0;
     this.clearedLevels = {};
     this.clearedStages.clear();
-    removeSave(localStorage);
+    localStorage.removeItem('build-a-chick.economy.v1');
+    this.meta = loadMetaSave();
+    this.rerollRemaining = 0;
     this.undoBtn.disabled = true;
     this.refresh();
     this.refreshSourceUI();
