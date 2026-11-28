@@ -5,12 +5,13 @@
  * 存档键沿用 UI 现有 `build-a-chick.economy.v1`，不能换，否则会丢已玩进度。
  */
 
-import type { ClearedLevelRecord, EconomySave } from './economy';
+import type { ClearedLevelRecord, CodexSave, Conveniences, EconomySave } from './economy';
+import { defaultCodex, defaultConveniences } from './economy';
 
 /** 与 UI 现有 localStorage 键保持一致。 */
 export const SAVE_STORAGE_KEY = 'build-a-chick.economy.v1';
 /** 当前存档结构版本；缺失时按 0 迁移。 */
-export const SAVE_SCHEMA_VERSION = 1;
+export const SAVE_SCHEMA_VERSION = 2;
 
 export interface SaveStorage {
   getItem(key: string): string | null;
@@ -22,6 +23,10 @@ export interface SaveData extends EconomySave {
   readonly schemaVersion: number;
   readonly source: number;
   readonly clearedLevels: Readonly<Record<string, ClearedLevelRecord>>;
+  readonly codex: CodexSave;
+  readonly codexMilestonesClaimed: readonly string[];
+  readonly starChestsClaimed: readonly string[];
+  readonly conveniences: Conveniences;
 }
 
 function finiteInt(value: unknown, fallback = 0): number {
@@ -44,17 +49,72 @@ function normalizeLevels(value: unknown): Record<string, ClearedLevelRecord> {
   return out;
 }
 
+function normalizeClaims(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((v): v is string => typeof v === 'string'))];
+}
+
+function normalizeCodex(value: unknown): CodexSave {
+  if (typeof value !== 'object' || value === null) return defaultCodex();
+  const obj = value as Record<string, unknown>;
+  const seen = Array.isArray(obj.seen)
+    ? [...new Set(obj.seen.filter((v): v is string => typeof v === 'string'))]
+    : [];
+  const defeated: Record<string, number> = {};
+  if (typeof obj.defeated === 'object' && obj.defeated !== null) {
+    for (const [id, count] of Object.entries(obj.defeated as Record<string, unknown>)) {
+      defeated[id] = finiteInt(count, 0);
+    }
+  }
+  return { seen, defeated };
+}
+
+function normalizeConveniences(value: unknown): Conveniences {
+  const fallback = defaultConveniences();
+  if (typeof value !== 'object' || value === null) return fallback;
+  const obj = value as Record<string, unknown>;
+  const rawReroll = finiteInt(obj.rerollLevel, 0);
+  const rawSlots = finiteInt(obj.snapshotSlots, 3);
+  return {
+    rerollLevel: (rawReroll >= 2 ? 2 : rawReroll) as 0 | 1 | 2,
+    startingPick: obj.startingPick === true,
+    snapshotSlots: (rawSlots >= 6 ? 6 : rawSlots <= 3 ? 3 : rawSlots) as 3 | 4 | 5 | 6,
+    ...(typeof obj.startingPickId === 'string' ? { startingPickId: obj.startingPickId } : {}),
+  };
+}
+
 /** 把任意历史 JSON 迁移成当前 SaveData；非法输入返回默认存档。 */
 export function migrateSave(raw: unknown): SaveData {
   if (typeof raw !== 'object' || raw === null) {
-    return { schemaVersion: SAVE_SCHEMA_VERSION, source: 0, clearedLevels: {} };
+    return {
+      schemaVersion: SAVE_SCHEMA_VERSION,
+      source: 0,
+      clearedLevels: {},
+      ...defaultEconomyFields(),
+    };
   }
   const obj = raw as Record<string, unknown>;
-  // v0（无 schemaVersion）与 v1 结构一致；未来版本在这里逐级迁移。
+  // v1 → v2：source / clearedLevels 原样保留，新字段取默认值。
   return {
     schemaVersion: SAVE_SCHEMA_VERSION,
     source: finiteInt(obj.source, 0),
     clearedLevels: normalizeLevels(obj.clearedLevels),
+    codex: normalizeCodex(obj.codex),
+    codexMilestonesClaimed: normalizeClaims(obj.codexMilestonesClaimed),
+    starChestsClaimed: normalizeClaims(obj.starChestsClaimed),
+    conveniences: normalizeConveniences(obj.conveniences),
+  };
+}
+
+function defaultEconomyFields(): Pick<
+  SaveData,
+  'codex' | 'codexMilestonesClaimed' | 'starChestsClaimed' | 'conveniences'
+> {
+  return {
+    codex: defaultCodex(),
+    codexMilestonesClaimed: [],
+    starChestsClaimed: [],
+    conveniences: defaultConveniences(),
   };
 }
 
@@ -76,6 +136,10 @@ export function writeSave(storage: SaveStorage, save: EconomySave): void {
       schemaVersion: SAVE_SCHEMA_VERSION,
       source: finiteInt(save.source, 0),
       clearedLevels: normalizeLevels(save.clearedLevels),
+      codex: normalizeCodex(save.codex),
+      codexMilestonesClaimed: normalizeClaims(save.codexMilestonesClaimed),
+      starChestsClaimed: normalizeClaims(save.starChestsClaimed),
+      conveniences: normalizeConveniences(save.conveniences),
     };
     storage.setItem(SAVE_STORAGE_KEY, JSON.stringify(data));
   } catch {

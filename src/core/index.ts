@@ -20,6 +20,7 @@ export * from './stage7';
 export * from './stage5';
 export * from './economy';
 export * from './save';
+export * from './codex';
 export * from './stars';
 export * from './loot';
 export * from './stage3';
