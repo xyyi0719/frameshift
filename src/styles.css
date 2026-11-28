@@ -2392,3 +2392,25 @@ body.is-dragging * { cursor: grabbing !important; }
 }
 
 .store-buy:disabled { opacity: 0.38; cursor: not-allowed; box-shadow: none; }
+
+/* 远征 / 练习入口 */
+.expedition-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 209, 94, 0.3);
+  border-radius: 7px;
+  background: rgba(255, 196, 61, 0.06);
+}
+.expedition-status { font-size: 10px; color: #ffe7a6; }
+.expedition-continue { min-width: 180px; }
+.exp-top-btn { font-size: 9px; padding: 4px 8px; }
+.interruption-card { max-width: 520px; }
+.interruption-desc { font-size: 11px; line-height: 1.5; color: var(--dim); }
+.interruption-actions { display: flex; gap: 8px; margin-top: 12px; }
+@media (max-width: 760px) {
+  .expedition-bar { padding: 6px; gap: 5px; }
+  .expedition-status { width: 100%; }
+}

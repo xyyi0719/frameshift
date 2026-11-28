@@ -20,6 +20,20 @@ import {
   countParts,
   createCreature,
   buildLootOptions,
+  startExpedition,
+  beginStage,
+  completeStage,
+  dieInStage,
+  interruptDuringStage,
+  abandonExpedition,
+  checkpoint,
+  lootSeedFor,
+  practiceSeed,
+  practiceLootSeed,
+  unlockedPartsForStage,
+  applyUnlocks,
+  basicPartsUnlocked,
+  practiceBuildFor,
   deriveStats,
   synergyNotes,
   type Creature,
@@ -41,7 +55,6 @@ import {
   recordDefeat,
   recordEncounter,
   settleStageMeta,
-  startingPickParts,
   totalStars,
   writeMetaSave,
   CODEX_BY_ID,
@@ -145,10 +158,19 @@ export class App {
   private source = 0;
   private clearedLevels: Record<string, { stars?: number; cleared?: boolean }> = {};
   private rerollRemaining = 0;
+  private entryMode: 'expedition' | 'practice' = 'practice';
+  private practiceCreature: Creature | null = null;
+  private practiceRunSeed = 0;
+  private practiceVariant = 0;
+  private activeCreature: Creature = this.creature;
+  private lootRerollIndex = 0;
+  private lootIndices: Record<string, number> = (() => { try { return JSON.parse(localStorage.getItem('build-a-chick.loot-index.v1') || '{}') as Record<string, number>; } catch { return {}; } })();
   private readonly codexScreen: CodexScreen;
   private readonly storeScreen: StoreScreen;
   private metaOverlay: 'codex' | 'store' | null = null;
   private sourceChip!: HTMLElement;
+  private expContinueBtn!: HTMLButtonElement;
+  private expAbandonBtn!: HTMLButtonElement;
   private lootSeed = 0x51c4b1;
   private stats: CreatureStats;
   private lastFrame = performance.now();
@@ -202,10 +224,16 @@ export class App {
     toSelectBtn.addEventListener('click', () => this.goScreen('select'));
 
     this.sourceChip = el('span', 'source-chip', '源质 0');
+    this.expContinueBtn = el('button', 'btn primary exp-top-btn', '继续远征');
+    this.expContinueBtn.type = 'button';
+    this.expContinueBtn.addEventListener('click', () => this.continueExpedition());
+    this.expAbandonBtn = el('button', 'btn ghost exp-top-btn', '放弃远征');
+    this.expAbandonBtn.type = 'button';
+    this.expAbandonBtn.addEventListener('click', () => this.abandonExpedition());
     const storeBtn = el('button', 'btn ghost', '源质商店');
     storeBtn.type = 'button';
     storeBtn.addEventListener('click', () => this.openStore());
-    actions.append(this.sourceChip, this.undoBtn, this.catalogBtn, storeBtn, toSelectBtn);
+    actions.append(this.sourceChip, this.expContinueBtn, this.expAbandonBtn, this.undoBtn, this.catalogBtn, storeBtn, toSelectBtn);
     this.topbar.append(brand, statsHost, actions);
     root.append(this.topbar);
 
@@ -290,23 +318,31 @@ export class App {
       onBackToAssembly: () => this.goScreen('assembly'),
       onBackToTitle: () => this.goScreen('title'),
       onEnterLevel: (item) => {
-        if (item.unlocked) this.enterStage(item.number);
+        if (item.unlocked) this.startPractice(item.number);
       },
       onOpenCodex: () => this.openCodex(),
       onOpenStore: () => this.openStore(),
       onClaimStarChest: (stars) => this.claimStarChest(stars),
+      onStartExpedition: () => this.startNewExpedition(),
+      onContinueExpedition: () => this.continueExpedition(),
+      onPracticeLevel: (item) => {
+        if (item.unlocked) this.startPractice(item.number);
+      },
+      onAbandonExpedition: () => this.abandonExpedition(),
     });
 
     // ---------- 5. 页面 4：全屏 2.5D/3D 推图关卡 ----------
     this.battle = new StageBattleArena(root, this.scene, this.player, {
       onRequestLoot: (encounter, round, onPicked) => this.openLootModal(encounter, round, onPicked),
       onStageClear: (elapsed, stars, bankedSource) => this.settleClear(stars, bankedSource),
-      onStageFail: () => this.saveEconomy(),
+      onStageFail: () => this.handleStageFail(),
       onCodexEncounter: (enemyId) => this.recordCodexEncounter(enemyId),
       onCodexDefeat: (enemyId) => this.recordCodexDefeat(enemyId),
-      onGoAssembly: () => this.goScreen('assembly'),
-      onGoLevelSelect: () => this.goScreen('select'),
-      onRetry: () => this.enterStage(this.currentStageNumber, false, false),
+      onGoAssembly: () => this.leaveStage('assembly'),
+      onGoLevelSelect: () => this.leaveStage('select'),
+      onRetry: () => this.retryCurrentStage(),
+      onExpeditionContinue: () => this.continueExpeditionStage(),
+      onNewExpedition: () => this.startNewExpedition(),
     });
 
     // 战后随机三选一弹窗 + F3 性能面板 + 转场层 + Toast
@@ -342,6 +378,7 @@ export class App {
     this.refresh();
     this.refreshSourceUI();
     this.applyScreenImmediate('title');
+    this.checkExpeditionInterruption();
     this.player.update(0.016, performance.now() / 1000, false);
     this.loop(performance.now());
   }
@@ -358,6 +395,74 @@ export class App {
     this.transition.run(() => this.applyScreenImmediate(next), banners[next]);
   }
 
+  private startNewExpedition(): void {
+    if (this.sandboxMode) { this.showToast('全件试装状态不能进关，请先回肉鸽背包', 'bad'); return; }
+    this.lootIndices = {};
+    localStorage.removeItem('build-a-chick.loot-index.v1');
+    const runSeed = (Date.now() ^ Math.imul(this.meta.source + 1, 0x9e3779b1)) >>> 0;
+    const begin = (): void => {
+      this.meta = { ...this.meta, expedition: startExpedition(this.meta, runSeed) };
+      writeMetaSave(this.meta);
+      this.entryMode = 'expedition';
+      this.enterStage(1, true, false);
+    };
+    if (this.meta.conveniences.startingPick) {
+      this.meta = { ...this.meta, conveniences: { ...this.meta.conveniences, startingPickId: undefined } };
+      this.openStartingPick(begin, (def) => {
+        this.meta = {
+          ...this.meta,
+          conveniences: { ...this.meta.conveniences, startingPickId: def.id },
+        };
+        writeMetaSave(this.meta);
+      });
+    } else {
+      begin();
+    }
+  }
+
+  private continueExpedition(): void {
+    if (this.sandboxMode) { this.showToast('全件试装状态不能进关，请先回肉鸽背包', 'bad'); return; }
+    const run = this.meta.expedition;
+    if (!run?.active) {
+      this.showToast('没有可继续的远征断点', 'info');
+      return;
+    }
+    this.entryMode = 'expedition';
+    this.enterStage(run.stageNumber, true, false);
+  }
+
+  private startPractice(stageNumber: number): void {
+    if (this.sandboxMode) {
+      this.showToast('全件试装状态不能进关，请先回肉鸽背包', 'bad');
+      return;
+    }
+    this.entryMode = 'practice';
+    this.practiceVariant = 0;
+    this.practiceCreature = practiceBuildFor(stageNumber, this.practiceVariant);
+    this.practiceRunSeed = practiceSeed();
+    this.enterStage(stageNumber, true, false);
+  }
+
+  private abandonExpedition(): void {
+    if (!this.meta.expedition?.active) return;
+    if (!window.confirm('确定放弃当前远征？局内拼装会清空，已落袋的源质/图鉴/首通解锁保留。')) return;
+    if (!window.confirm('再次确认：放弃后本局断点不可恢复。')) return;
+    this.meta = { ...this.meta, expedition: abandonExpedition(this.meta.expedition) };
+    writeMetaSave(this.meta);
+    this.refresh();
+    this.renderSelectScreen();
+    this.showToast('已放弃远征', 'info');
+  }
+
+  private retryCurrentStage(): void {
+    if (this.entryMode === 'practice') {
+      this.practiceVariant = (this.practiceVariant + 1) % 4;
+      this.practiceCreature = practiceBuildFor(this.currentStageNumber, this.practiceVariant);
+      this.practiceRunSeed = practiceSeed();
+    }
+    this.enterStage(this.currentStageNumber, false, false);
+  }
+
   private enterStage(stageNumber: number, withBanner = true, offerStartingPick = true): void {
     if (offerStartingPick && this.meta.conveniences.startingPick) {
       this.openStartingPick(() => this.enterStageNow(stageNumber, withBanner));
@@ -369,35 +474,96 @@ export class App {
   private enterStageNow(stageNumber: number, withBanner: boolean): void {
     this.lootSeed = 0x51c4b1;
     this.currentStageNumber = stageNumber;
+    this.lootRerollIndex = 0;
     const stage = runtimeForStage(stageNumber);
+    let runCreature: Creature;
+    if (this.entryMode === 'expedition' && this.meta.expedition?.active) {
+      const begun = beginStage(this.meta.expedition, this.meta);
+      this.meta = { ...this.meta, expedition: begun };
+      writeMetaSave(this.meta);
+      runCreature = begun.creature;
+      this.rerollRemaining = begun.rerollsLeft;
+    } else if (this.entryMode === 'practice' && this.practiceCreature) {
+      runCreature = this.practiceCreature;
+      this.rerollRemaining = this.meta.conveniences.rerollLevel;
+    } else {
+      runCreature = this.creature;
+      this.rerollRemaining = 0;
+    }
+    this.activeCreature = runCreature;
+    this.stats = deriveStats(runCreature, PART_DEFS, SYNERGIES);
+    let mechPartCount = 0;
+    let maxPartLevel = 1;
+    for (const slot of SLOT_IDS) {
+      for (const part of runCreature.slots[slot]) {
+        const def = PART_BY_ID[part.defId];
+        if (def?.theme === 'mech') mechPartCount += 1;
+        maxPartLevel = Math.max(maxPartLevel, part.level);
+      }
+    }
     const banner = withBanner
       ? {
           title: `STAGE 0${stageNumber} · ${stage.name}`,
           subtitle:
-            stageNumber === 1
-              ? '从单细胞开始进化 · 击败关底 BOSS 夺取技能'
-              : '硬壳与反伤 · 看准前摇，击败铁背巨龟王',
+            this.entryMode === 'practice'
+              ? '练习模式 · 不计首通、不损失局外资产'
+              : this.entryMode === 'expedition'
+                ? `远征 · 第 ${stageNumber} 关 · 一命推进`
+                : '从单细胞开始进化',
           holdMs: 650,
         }
       : undefined;
     this.transition.run(() => {
       this.applyScreenImmediate('level');
-      let mechPartCount = 0;
-      let maxPartLevel = 1;
-      for (const slot of SLOT_IDS) {
-        for (const part of this.creature.slots[slot]) {
-          const def = PART_BY_ID[part.defId];
-          if (def?.theme === 'mech') mechPartCount += 1;
-          maxPartLevel = Math.max(maxPartLevel, part.level);
-        }
-      }
       this.battle.start(stage, this.stats, stageNumber === 1, { mechPartCount, maxPartLevel });
       this.battle.setSourceValue(this.source);
-      this.rerollRemaining = this.meta.conveniences.rerollLevel;
+      this.battle.setEntryMode(this.entryMode);
     }, banner);
   }
 
-  private openStartingPick(onDone: () => void): void {
+  private checkExpeditionInterruption(): void {
+    const run = this.meta.expedition;
+    if (!run?.active || !run.inStage) return;
+    const result = interruptDuringStage(run);
+    this.meta = { ...this.meta, expedition: result.run };
+    writeMetaSave(this.meta);
+    if (!result.canRetry) {
+      this.showToast('上次远征在关内中断且重开机会已用完，远征结束', 'bad');
+      this.renderSelectScreen();
+      return;
+    }
+    const backdrop = el('div', 'starting-pick-backdrop');
+    const card = el('div', 'starting-pick-card interruption-card');
+    card.append(
+      el('div', 'eyebrow', 'EXPEDITION CHECKPOINT · 中断恢复'),
+      el('h3', '', `上次在第 ${result.run.stageNumber} 关中途退出`),
+      el('p', 'interruption-desc', '本局还有 1 次免费重开当前关的机会；再中断一次将视同放弃远征。'),
+    );
+    const retry = el('button', 'btn primary', '重开本关');
+    retry.type = 'button';
+    retry.addEventListener('click', () => {
+      backdrop.remove();
+      this.entryMode = 'expedition';
+      this.enterStage(result.run.stageNumber, true, false);
+    });
+    const end = el('button', 'btn ghost', '结束远征');
+    end.type = 'button';
+    end.addEventListener('click', () => {
+      this.meta = { ...this.meta, expedition: dieInStage(result.run) };
+      writeMetaSave(this.meta);
+      backdrop.remove();
+      this.refresh();
+      this.renderSelectScreen();
+      this.showToast('远征已结束', 'info');
+    });
+    const actions = el('div', 'interruption-actions');
+    actions.append(retry, end);
+    card.append(actions);
+    backdrop.append(card);
+    this.root.append(backdrop);
+  }
+
+  private openStartingPick(onDone: () => void, onPicked?: (def: PartDef) => void): void {
     const backdrop = el('div', 'starting-pick-backdrop');
     const card = el('div', 'starting-pick-card');
     const head = el('div', 'starting-pick-head');
@@ -405,22 +571,16 @@ export class App {
     const grid = el('div', 'starting-pick-grid');
     const close = (): void => { backdrop.remove(); };
     const pick = (def: PartDef): void => {
-      this.ownedIds.add(def.id);
-      const res = applyEdit(this.creature, { type: 'equipOrUpgrade', slot: def.slot, defId: def.id });
-      if (res.ok) {
-        this.creature = res.creature;
-        this.stats = res.stats;
-        this.meta = {
-          ...this.meta,
-          conveniences: { ...this.meta.conveniences, startingPickId: def.id },
-        };
-        writeMetaSave(this.meta);
-        this.refresh();
-      }
+      this.meta = {
+        ...this.meta,
+        conveniences: { ...this.meta.conveniences, startingPickId: def.id },
+      };
+      onPicked?.(def);
+      writeMetaSave(this.meta);
       close();
       onDone();
     };
-    const parts = startingPickParts().slice(0, 18);
+    const parts = basicPartsUnlocked(this.meta).slice(0, 18);
     for (const def of parts) {
       const btn = el('button', 'starting-pick-item');
       btn.type = 'button';
@@ -474,10 +634,22 @@ export class App {
     onPicked: (option: LootOption, nextStats: CreatureStats) => void,
   ): void {
     const pool = encounter.dropPool ?? [];
-    let seed = (this.lootSeed ^ Math.round(encounter.spawnX * 1000) ^ (round * 2654435761)) >>> 0;
-    this.lootSeed = (Math.imul(this.lootSeed, 1664525) + 1013904223) >>> 0;
-    const makeOptions = (): LootOption[] => buildLootOptions(this.creature, pool, {
-      seed,
+    const key = `${this.currentStageNumber}:${round}`;
+    let rerollIndex = this.lootIndices[key] ?? 0;
+    const target =
+      this.entryMode === 'expedition' && this.meta.expedition?.active
+        ? this.meta.expedition.creature
+        : this.entryMode === 'practice' && this.practiceCreature
+          ? this.practiceCreature
+          : this.creature;
+    const seedFor = (index: number): number =>
+      this.entryMode === 'expedition' && this.meta.expedition
+        ? lootSeedFor(this.meta.expedition.runSeed, this.currentStageNumber, round, index)
+        : this.entryMode === 'practice'
+          ? practiceLootSeed(this.practiceRunSeed, round, index)
+          : (this.lootSeed ^ Math.round(encounter.spawnX * 1000) ^ (round * 2654435761)) >>> 0;
+    const makeOptions = (): LootOption[] => buildLootOptions(target, pool, {
+      seed: seedFor(rerollIndex),
       round,
       isBoss: round === 3,
     });
@@ -489,24 +661,32 @@ export class App {
         if (remaining <= 0) return null;
         remaining -= 1;
         this.rerollRemaining = remaining;
-        this.lootSeed = (Math.imul(this.lootSeed, 1664525) + 1013904223) >>> 0;
-        seed = (this.lootSeed ^ Math.round(encounter.spawnX * 1000) ^ ((round + 1) * 2654435761)) >>> 0;
+        rerollIndex += 1;
+        this.lootIndices[key] = rerollIndex;
+        localStorage.setItem('build-a-chick.loot-index.v1', JSON.stringify(this.lootIndices));
         return { options: makeOptions(), remaining };
       },
     } : undefined;
     this.rewardModal.open(encounter.name, round, 3, options, (option) => {
       if (option.kind === 'part' && option.def) {
         const def = option.def;
-        this.ownedIds.add(def.id);
-        const res = applyEdit(this.creature, {
+        const res = applyEdit(target, {
           type: 'equipOrUpgrade',
           slot: def.slot,
           defId: def.id,
         });
         if (res.ok) {
-          this.creature = res.creature;
+          if (this.entryMode === 'expedition' && this.meta.expedition?.active) {
+            this.meta = { ...this.meta, expedition: { ...this.meta.expedition, creature: res.creature } };
+            writeMetaSave(this.meta);
+          } else if (this.entryMode === 'practice') {
+            this.practiceCreature = res.creature;
+          } else {
+            this.creature = res.creature;
+          }
+          this.activeCreature = res.creature;
           this.stats = res.stats;
-          this.player.setCreature(this.creature);
+          this.player.setCreature(res.creature);
           this.player.flashSlot(def.slot);
           this.showToast(`获得并装备：${def.name.zh}！`, 'ok');
         } else {
@@ -527,16 +707,37 @@ export class App {
   private settleClear(
     stars: number,
     bankedSource: number,
-  ): SettleOutcome & { firstClear: boolean; baseSource: number; starBonus: number; newStarChests: number[] } {
+  ): SettleOutcome & {
+    firstClear: boolean;
+    baseSource: number;
+    starBonus: number;
+    newStarChests: number[];
+    unlockedParts: string[];
+  } {
     const stage = runtimeForStage(this.currentStageNumber);
-    const result = settleStageMeta(stage.id, { stars, bankedSource }, this.meta);
+    const isPractice = this.entryMode === 'practice';
+    const previousUnlocked = new Set(this.meta.unlockedParts);
+    const result = settleStageMeta(
+      stage.id,
+      { stars, bankedSource: isPractice ? 0 : bankedSource },
+      this.meta,
+      isPractice ? 'practice' : 'expedition',
+    );
     this.meta = result.save;
     this.source = this.meta.source;
     this.clearedLevels = { ...this.meta.clearedLevels };
-    this.clearedStages.add(this.currentStageNumber);
+    if (!isPractice) this.clearedStages.add(this.currentStageNumber);
     this.stage1Cleared = this.clearedStages.has(1);
-    this.battle.setSourceValue(this.source);
+    let unlockedParts: string[] = [];
+    if (!isPractice && result.outcome.firstClear) {
+      this.meta = { ...this.meta, ...applyUnlocks(this.meta, stage.id) };
+      unlockedParts = this.meta.unlockedParts.filter((id) => !previousUnlocked.has(id));
+    }
+    if (!isPractice && this.meta.expedition?.active) {
+      this.meta = { ...this.meta, expedition: completeStage(this.meta.expedition) };
+    }
     writeMetaSave(this.meta);
+    this.battle.setSourceValue(this.source);
     this.titleScreen.setSummary(this.ownedIds.size, this.stage1Cleared);
     this.refreshSourceUI();
     return {
@@ -545,7 +746,38 @@ export class App {
       baseSource: result.outcome.breakdown.firstClear,
       starBonus: 0,
       newStarChests: result.outcome.starChest ? [result.outcome.starChest.threshold] : [],
+      unlockedParts,
     };
+  }
+
+  private handleStageFail(): void {
+    if (this.entryMode === 'expedition' && this.meta.expedition?.active) {
+      this.meta = { ...this.meta, expedition: { ...dieInStage(this.meta.expedition), creature: createCreature('expedition-chick') } };
+      writeMetaSave(this.meta);
+      this.refresh();
+    } else {
+      this.saveEconomy();
+    }
+  }
+
+  private leaveStage(next: 'assembly' | 'select'): void {
+    if (this.entryMode === 'expedition' && this.meta.expedition?.active && this.meta.expedition.inStage) {
+      const result = interruptDuringStage(this.meta.expedition);
+      this.meta = { ...this.meta, expedition: result.run };
+      writeMetaSave(this.meta);
+      this.showToast(result.canRetry ? '已退出本关，消耗本局 1 次意外退出重开机会' : '远征已结束', 'info');
+    }
+    this.goScreen(next);
+  }
+
+  private continueExpeditionStage(): void {
+    const run = this.meta.expedition;
+    if (!run?.active) {
+      this.showToast('第一卷已通关，暂无下一关', 'info');
+      return;
+    }
+    this.entryMode = 'expedition';
+    this.enterStage(run.stageNumber, true, false);
   }
 
   private saveEconomy(): void {
@@ -649,6 +881,9 @@ export class App {
       this.stage1Cleared,
       totalStars(this.meta),
       this.meta.starChestsClaimed,
+      this.meta.expedition
+        ? { active: this.meta.expedition.active, stageNumber: this.meta.expedition.stageNumber, inStage: this.meta.expedition.inStage }
+        : null,
     );
   }
 
@@ -721,6 +956,10 @@ export class App {
 
   private equipPart(def: PartDef): void {
     if (this.screen !== 'assembly') return;
+    if (this.meta.expedition?.active && !this.sandboxMode) {
+      this.showToast('远征中不能改装，清完本卷或放弃后可自由装配', 'bad');
+      return;
+    }
     const res = applyEdit(this.creature, { type: 'equipOrUpgrade', slot: def.slot, defId: def.id });
     if (!res.ok) {
       if (res.code === 'max_level') this.showToast(t('toast.maxLevel', { name: def.name.zh }), 'info');
@@ -748,6 +987,7 @@ export class App {
   }
 
   private downgradePart(def: PartDef): void {
+    if (this.meta.expedition?.active && !this.sandboxMode) return;
     if (this.screen !== 'assembly') return;
     const res = applyEdit(this.creature, { type: 'downgradePart', slot: def.slot, defId: def.id });
     if (!res.ok) return;
@@ -763,6 +1003,7 @@ export class App {
   }
 
   private clearSlot(slot: SlotId): void {
+    if (this.meta.expedition?.active && !this.sandboxMode) return;
     if (this.screen !== 'assembly' || this.creature.slots[slot].length === 0) return;
     const res = applyEdit(this.creature, { type: 'clearSlot', slot });
     if (!res.ok) return;
@@ -774,6 +1015,7 @@ export class App {
   }
 
   private clearAll(): void {
+    if (this.meta.expedition?.active && !this.sandboxMode) return;
     if (this.screen !== 'assembly') return;
     this.pushHistory();
     this.creature = createCreature(this.creature.id);
@@ -897,15 +1139,25 @@ export class App {
     this.showToast('已重置肉鸽存档，光鸡重新出发！', 'info');
   }
 
+  private shownCreature(): Creature {
+    const exp = this.meta.expedition;
+    if (this.screen === 'title') return this.creature;
+    if (exp?.active && !this.sandboxMode) return exp.creature;
+    return this.creature;
+  }
+
   private refresh(): void {
-    this.player.setCreature(this.creature);
-    this.sidebar.setState(this.creature, this.ownedIds, this.sandboxMode);
-    this.rings.setCreature(this.creature);
-    this.stats = deriveStats(this.creature, PART_DEFS, SYNERGIES);
+    const shown = this.shownCreature();
+    this.ownedIds = new Set(this.meta.unlockedParts);
+    this.player.setCreature(shown);
+    this.sidebar.setState(shown, this.ownedIds, this.sandboxMode);
+    this.sidebar.setDisabled(Boolean(this.meta.expedition?.active) && !this.sandboxMode);
+    this.rings.setCreature(shown);
+    this.stats = deriveStats(shown, PART_DEFS, SYNERGIES);
     this.statsBar.setStats(this.stats);
-    const bodyCount = this.creature.slots.body.length;
-    this.countEl.textContent = `已装 ${countParts(this.creature)} 项 · 躯干拼色 ${bodyCount}/3`;
-    this.renderNotes(synergyNotes(this.creature, PART_DEFS, SYNERGIES));
+    const bodyCount = shown.slots.body.length;
+    this.countEl.textContent = `已装 ${countParts(shown)} 项 · 躯干拼色 ${bodyCount}/3`;
+    this.renderNotes(synergyNotes(shown, PART_DEFS, SYNERGIES));
     this.refreshSourceUI();
   }
 

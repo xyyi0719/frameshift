@@ -131,13 +131,15 @@ export interface StageBattleCallbacks {
     elapsedSec: number,
     stars: number,
     bankedSource: number,
-  ) => SettleOutcome & { firstClear: boolean; baseSource: number; starBonus: number };
+  ) => SettleOutcome & { firstClear: boolean; baseSource: number; starBonus: number; unlockedParts?: string[] };
   onStageFail: (elapsedSec: number, bankedSource: number) => void;
   onCodexEncounter: (enemyId: string) => { name: { zh: string }; fact: string } | null;
   onCodexDefeat: (enemyId: string) => void;
   onGoAssembly: () => void;
   onGoLevelSelect: () => void;
   onRetry: () => void;
+  onExpeditionContinue: () => void;
+  onNewExpedition: () => void;
 }
 
 /** UI 层确定性 RNG：只用于暴击/闪避，固定种子，避免 Math.random。 */
@@ -181,6 +183,13 @@ export class StageBattleArena {
   private readonly battleSource: HTMLElement;
   private readonly resultEyebrow: HTMLElement;
   private readonly retryBtn: HTMLButtonElement;
+  private readonly continueBtn: HTMLButtonElement;
+  private readonly newRunBtn: HTMLButtonElement;
+  private readonly asmBtn: HTMLButtonElement;
+  private readonly dirBtn: HTMLButtonElement;
+  private entryMode: 'expedition' | 'practice' = 'practice';
+  private lastHitBy = '';
+  private lastMoveName = '';
 
   // 聚焦式分步教学层（带聚光灯压暗 + 实体立体键帽）
   private readonly spotlightMask: HTMLElement;
@@ -456,16 +465,24 @@ export class StageBattleArena {
     this.codexBadge = el('div', 'codex-new-badge');
     this.codexBadge.hidden = true;
     const actions = el('div', 'result-actions');
-    const toAsm = el('button', 'btn primary', '回装配车间改装');
-    toAsm.type = 'button';
-    toAsm.addEventListener('click', () => this.cb.onGoAssembly());
-    const toDir = el('button', 'btn ghost', '返回关卡目录');
-    toDir.type = 'button';
-    toDir.addEventListener('click', () => this.cb.onGoLevelSelect());
+    this.asmBtn = el('button', 'btn primary', '回装配车间改装');
+    this.asmBtn.type = 'button';
+    this.asmBtn.addEventListener('click', () => this.cb.onGoAssembly());
+    this.dirBtn = el('button', 'btn ghost', '返回关卡目录');
+    this.dirBtn.type = 'button';
+    this.dirBtn.addEventListener('click', () => this.cb.onGoLevelSelect());
     this.retryBtn = el('button', 'btn ghost', '再玩第 1 关');
     this.retryBtn.type = 'button';
     this.retryBtn.addEventListener('click', () => this.cb.onRetry());
-    actions.append(toAsm, toDir, this.retryBtn);
+    this.continueBtn = el('button', 'btn primary', '继续推进下一关');
+    this.continueBtn.type = 'button';
+    this.continueBtn.addEventListener('click', () => this.cb.onExpeditionContinue());
+    this.continueBtn.hidden = true;
+    this.newRunBtn = el('button', 'btn primary', '开新远征');
+    this.newRunBtn.type = 'button';
+    this.newRunBtn.addEventListener('click', () => this.cb.onNewExpedition());
+    this.newRunBtn.hidden = true;
+    actions.append(this.continueBtn, this.newRunBtn, this.asmBtn, this.dirBtn, this.retryBtn);
     card.append(this.resultTitle, this.resultSub, this.resultStats, this.codexStrip, actions);
     this.resultModal.append(card);
 
@@ -517,6 +534,10 @@ export class StageBattleArena {
     this.bossRng = new PilotRng(0xb055);
     this.bossTick = 0;
     this.bossFx.clear();
+    this.lastHitBy = '';
+    this.lastMoveName = '';
+    this.continueBtn.hidden = true;
+    this.newRunBtn.hidden = true;
     for (const h of this.hazards) {
       this.scene.detach(h.zone.group);
       h.zone.dispose();
@@ -1257,6 +1278,8 @@ export class StageBattleArena {
       dmg *= 0.3;
       this.spawnCallout(this.playerModel, '铁盾格挡！', 'accent');
     }
+    this.lastHitBy = fromEnemy.def.name;
+    this.lastMoveName = '';
     const finalDmg = Math.max(1, Math.round(dmg));
     let remaining = finalDmg;
     if (this.shieldHp > 0) {
@@ -1566,6 +1589,14 @@ export class StageBattleArena {
       const outcome = this.cb.onStageClear(this.elapsed, stars, this.bankedSource);
       this.showVictory(stars, outcome);
     } else if (this.p.hp <= 0) {
+      // INT-10：1-1 教学未完成前阵亡，原地满血复活重练当前步，远征不受影响。
+      if (this.entryMode === 'expedition' && this.stage.number === 1 && this.tutorialStep !== 'done' && !this.tutorialDoneOnce) {
+        this.p.hp = this.p.maxHp;
+        this.p.vy = 0;
+        this.spawnCallout(this.playerModel, '蛋壳 0 号急救！满血重练', 'combo');
+        this.updatePlayerBar();
+        return;
+      }
       this.finished = true;
       this.playerModel.setDown(true);
       this.cleanupFx();
@@ -1820,6 +1851,7 @@ export class StageBattleArena {
     }
     const guarded = this.p.guardTime > 0;
     this.damagePlayer(damage, en, { canHitAir: tag !== 'GROUND', melee: false });
+    this.lastMoveName = move.name.zh;
     if (guarded) {
       this.spawnCallout(this.playerModel, '盾牌减伤！', 'accent');
       this.scene.shake(performance.now(), 0.03);
@@ -1999,11 +2031,26 @@ export class StageBattleArena {
 
   private showVictory(
     stars: number,
-    outcome: SettleOutcome & { firstClear: boolean; baseSource: number; starBonus: number },
+    outcome: SettleOutcome & { firstClear: boolean; baseSource: number; starBonus: number; unlockedParts?: string[] },
   ): void {
-    this.resultTitle.textContent = `第 ${this.stage.number} 关通关！`;
+    this.resultTitle.textContent = this.entryMode === 'practice' ? `练习 · 第 ${this.stage.number} 关完成` : `第 ${this.stage.number} 关通关！`;
     this.resultTitle.className = 'result-title left';
-    this.resultSub.textContent = `${this.stage.name} · 自动战斗完成，抵达终点！`;
+    this.resultSub.textContent = this.entryMode === 'practice'
+      ? `${this.stage.name} · 练习结算 · 不计首通、不解锁下一关`
+      : this.stage.number >= 8
+        ? `${this.stage.name} · 第一卷通关！`
+        : `${this.stage.name} · 远征第 ${this.stage.number} 关完成，断点已保存`;
+    this.continueBtn.hidden = this.entryMode !== 'expedition' || this.stage.number >= 8;
+    if (this.stage.number >= 8 && this.entryMode === 'expedition') {
+      this.continueBtn.hidden = true;
+      this.newRunBtn.hidden = true;
+    } else if (this.entryMode === 'expedition') {
+      this.newRunBtn.hidden = true;
+    }
+    this.retryBtn.hidden = this.entryMode === 'expedition';
+    this.asmBtn.hidden = false;
+    this.asmBtn.textContent = this.entryMode === 'expedition' ? '暂退' : '回装配车间';
+    this.dirBtn.textContent = this.entryMode === 'expedition' ? '结束本关回目录' : '返回关卡目录';
     this.resultStats.replaceChildren();
     this.addStat('通关用时', `${this.elapsed.toFixed(1)}s`);
     this.addStat('星级', '★'.repeat(stars) + '☆'.repeat(3 - stars));
@@ -2017,6 +2064,9 @@ export class StageBattleArena {
       this.addStat('新星箱', `${outcome.starChest.threshold}★ · +${outcome.starChest.source}（待领取）`, 'source');
     }
     this.addStat('第一卷星数', `${outcome.totalStars} / 24`);
+    if (outcome.unlockedParts && outcome.unlockedParts.length > 0) {
+      this.addStat('新解锁零件', `${outcome.unlockedParts.length} 件`, 'source');
+    }
     this.codexStrip.replaceChildren();
     if (this.newCodex.length > 0) {
       this.codexStrip.append(el('div', 'codex-strip-title', '本关新收录科普卡'));
@@ -2033,15 +2083,23 @@ export class StageBattleArena {
   }
 
   private showDefeat(): void {
-    this.resultTitle.textContent = t('battle.lose');
+    this.resultTitle.textContent = this.entryMode === 'practice' ? '练习 · 挑战失败' : t('battle.lose');
     this.resultTitle.className = 'result-title right';
-    this.resultSub.textContent = '挑战失败！已获得的进化零件保留，暂存源质作废，回去改装再战！';
+    this.resultSub.textContent = this.entryMode === 'practice'
+      ? '练习失败；可立即重练本关，局外资产与远征断点不受影响。'
+      : `远征结束：本局临时拼装已清空，本关收益作废。${this.lastHitBy ? `死因：被「${this.lastHitBy}」${this.lastMoveName ? `的「${this.lastMoveName}」` : ''}击败。` : ''}`;
+    this.continueBtn.hidden = true;
+    this.newRunBtn.hidden = this.entryMode !== 'expedition';
+    this.retryBtn.hidden = this.entryMode === 'expedition';
+    this.asmBtn.hidden = this.entryMode === 'expedition';
+    this.asmBtn.textContent = '回装配车间';
+    this.dirBtn.textContent = this.entryMode === 'expedition' ? '回主页面' : '返回关卡目录';
     this.resultStats.replaceChildren();
     const defeated = this.enemies.filter((e) => !e.alive).length;
     this.addStat('已推进距离', `${Math.round(this.p.x)} / ${this.stage.length}m`);
     this.addStat('已击败敌人', `${defeated} / ${this.enemies.length}`);
     this.addStat('坚持用时', `${this.elapsed.toFixed(1)}s`);
-    if (this.bankedSource > 0) {
+    if (this.entryMode === 'expedition' && this.bankedSource > 0) {
       this.addStat('暂存源质', `+${this.bankedSource} · 阵亡作废`, 'bad');
     }
     this.resultModal.hidden = false;
@@ -2167,6 +2225,27 @@ export class StageBattleArena {
     jumpPad.addEventListener('pointerleave', (ev) => {
       if (ev.buttons === 0) jumpUp();
     });
+  }
+
+  setEntryMode(mode: 'expedition' | 'practice'): void {
+    this.entryMode = mode;
+    if (mode === 'expedition') {
+      this.asmBtn.textContent = '退出本关';
+      this.asmBtn.title = '远征中退出本关会消耗本局 1 次意外退出重开机会（若尚未使用）';
+      this.dirBtn.textContent = '退出到目录';
+      this.retryBtn.textContent = '再试本关';
+      const retreats = this.autoBar.querySelectorAll<HTMLButtonElement>('.retreat-btn');
+      retreats[0] && (retreats[0].textContent = '退出本关');
+      retreats[1] && (retreats[1].textContent = '退出本关');
+    } else {
+      const retreats = this.autoBar.querySelectorAll<HTMLButtonElement>('.retreat-btn');
+      retreats[0] && (retreats[0].textContent = '回装配');
+      retreats[1] && (retreats[1].textContent = '选关');
+      this.asmBtn.textContent = '回装配车间';
+      this.asmBtn.title = '';
+      this.dirBtn.textContent = '返回关卡目录';
+      this.retryBtn.textContent = `再练第 ${this.stage?.number ?? 1} 关`;
+    }
   }
 
   setSourceValue(source: number): void {

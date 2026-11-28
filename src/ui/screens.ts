@@ -141,6 +141,10 @@ export interface LevelSelectCallbacks {
   onOpenCodex: () => void;
   onOpenStore: () => void;
   onClaimStarChest: (stars: number) => string | null;
+  onStartExpedition: () => void;
+  onContinueExpedition: () => void;
+  onPracticeLevel: (level: LevelDirectoryItem) => void;
+  onAbandonExpedition: () => void;
 }
 
 export class LevelSelectScreen {
@@ -148,6 +152,7 @@ export class LevelSelectScreen {
   private readonly gridEl: HTMLElement;
   private readonly chickBriefEl: HTMLElement;
   private readonly starBarEl: HTMLElement;
+  private readonly expeditionEl: HTMLElement;
 
   constructor(host: HTMLElement, private readonly cb: LevelSelectCallbacks) {
     this.el = el('section', 'level-select-screen');
@@ -179,12 +184,19 @@ export class LevelSelectScreen {
     header.append(navLeft, titleBox, this.chickBriefEl);
 
     this.starBarEl = el('div', 'star-chest-bar');
+    this.expeditionEl = el('div', 'expedition-bar');
     this.gridEl = el('div', 'level-grid');
-    this.el.append(header, this.starBarEl, this.gridEl);
+    this.el.append(header, this.starBarEl, this.expeditionEl, this.gridEl);
     host.appendChild(this.el);
   }
 
-  render(briefText: string, stage1Cleared: boolean, stars = 0, claimed: readonly string[] = []): void {
+  render(
+    briefText: string,
+    stage1Cleared: boolean,
+    stars = 0,
+    claimed: readonly string[] = [],
+    expedition: { active: boolean; stageNumber: number; inStage: boolean } | null = null,
+  ): void {
     this.chickBriefEl.textContent = briefText;
     this.starBarEl.replaceChildren();
     this.starBarEl.append(el('span', 'star-total', `第一卷总星数 ${stars} / 24`));
@@ -203,6 +215,28 @@ export class LevelSelectScreen {
         if (error) btn.title = error;
       });
       this.starBarEl.append(btn);
+    }
+
+    this.expeditionEl.replaceChildren();
+    if (expedition?.active) {
+      this.expeditionEl.append(
+        el('span', 'expedition-status', `远征进行中 · 第 ${expedition.stageNumber} 关${expedition.inStage ? ' · 关内断点' : ''}`),
+      );
+      const cont = el('button', 'btn primary expedition-continue', `继续远征 · 第 ${expedition.stageNumber} 关`);
+      cont.type = 'button';
+      cont.addEventListener('click', () => this.cb.onContinueExpedition());
+      const abandon = el('button', 'btn ghost', '放弃远征');
+      abandon.type = 'button';
+      abandon.addEventListener('click', () => this.cb.onAbandonExpedition());
+      this.expeditionEl.append(cont, abandon);
+    } else {
+      this.expeditionEl.append(
+        el('span', 'expedition-status', '远征未开始 · 从第 1 关裸鸡起步连打'),
+      );
+      const start = el('button', 'btn primary expedition-start', '开启新远征');
+      start.type = 'button';
+      start.addEventListener('click', () => this.cb.onStartExpedition());
+      this.expeditionEl.append(start);
     }
     this.gridEl.replaceChildren();
 
@@ -237,11 +271,11 @@ export class LevelSelectScreen {
       const enterBtn = el(
         'button',
         item.unlocked ? 'btn primary level-enter-btn' : 'btn ghost level-enter-btn',
-        item.unlocked ? `进入第 ${item.number} 关 →` : '即将开放',
+        item.unlocked ? `练习本关 · 第 ${item.number} 关` : '即将开放',
       );
       enterBtn.type = 'button';
       enterBtn.disabled = !item.unlocked;
-      enterBtn.addEventListener('click', () => this.cb.onEnterLevel(item));
+      enterBtn.addEventListener('click', () => this.cb.onPracticeLevel(item));
       foot.append(enterBtn);
 
       card.append(stripe, top, name, sub, enemies, drops, foot);

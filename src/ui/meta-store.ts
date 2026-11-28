@@ -161,8 +161,14 @@ export function settleStageMeta(
   levelId: string,
   result: { stars: number; bankedSource?: number },
   save: MetaSave,
+  entry: 'expedition' | 'practice' = 'expedition',
 ): MetaSettle {
-  const outcome = coreSettle(levelId, { cleared: true, stars: result.stars, bankedSource: result.bankedSource }, save);
+  const outcome = coreSettle(
+    levelId,
+    { cleared: true, stars: result.stars, bankedSource: result.bankedSource },
+    save,
+    entry,
+  );
   const existing = save.clearedLevels[levelId];
   const stars = Math.max(existing?.stars ?? 0, Math.min(3, Math.max(0, Math.round(result.stars))));
   const nextSave = normalizeMetaSave({
@@ -170,7 +176,7 @@ export function settleStageMeta(
     source: save.source + outcome.sourceDelta,
     clearedLevels: {
       ...save.clearedLevels,
-      [levelId]: { cleared: true, stars },
+      [levelId]: { cleared: entry === 'practice' ? false : true, stars },
     },
   });
   return { outcome, save: nextSave };
