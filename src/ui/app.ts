@@ -19,8 +19,12 @@ import {
   cloneCreature,
   countParts,
   createCreature,
+  buildLootOptions,
+  settleStage,
+  SOURCE_FIRST_CLEAR,
+  SOURCE_REPEAT_CLEAR,
+  SOURCE_THREE_STAR_BONUS,
   deriveStats,
-  rollThreeRewards,
   synergyNotes,
   type Creature,
   type CreatureStats,
@@ -28,6 +32,8 @@ import {
   type SlotId,
   type SlotTweak,
   type SynergyNote,
+  type LootOption,
+  type SettleOutcome,
 } from '../core';
 import { ChickModel } from '../render3d/chick';
 import { SceneView } from '../render3d/scene';
@@ -121,6 +127,9 @@ export class App {
   private stage1Cleared = false;
   private currentStageNumber = 1;
   private readonly clearedStages = new Set<number>();
+  private source = 0;
+  private clearedLevels: Record<string, { stars?: number; cleared?: boolean }> = {};
+  private sourceChip!: HTMLElement;
   private lootSeed = 0x51c4b1;
   private stats: CreatureStats;
   private lastFrame = performance.now();
@@ -173,7 +182,8 @@ export class App {
     toSelectBtn.type = 'button';
     toSelectBtn.addEventListener('click', () => this.goScreen('select'));
 
-    actions.append(this.undoBtn, this.catalogBtn, toSelectBtn);
+    this.sourceChip = el('span', 'source-chip', '源质 0');
+    actions.append(this.sourceChip, this.undoBtn, this.catalogBtn, toSelectBtn);
     this.topbar.append(brand, statsHost, actions);
     root.append(this.topbar);
 
@@ -256,18 +266,15 @@ export class App {
       onBackToAssembly: () => this.goScreen('assembly'),
       onBackToTitle: () => this.goScreen('title'),
       onEnterLevel: (item) => {
-        if (item.unlocked && item.number <= 2) this.enterStage(item.number);
+        if (item.unlocked && item.number <= 4) this.enterStage(item.number);
       },
     });
 
     // ---------- 5. 页面 4：全屏 2.5D/3D 推图关卡 ----------
     this.battle = new StageBattleArena(root, this.scene, this.player, {
-      onRequestLoot: (encounter, onPicked) => this.openLootModal(encounter, onPicked),
-      onStageClear: () => {
-        this.clearedStages.add(this.currentStageNumber);
-        this.stage1Cleared = this.clearedStages.has(1);
-        this.titleScreen.setSummary(this.ownedIds.size, this.stage1Cleared);
-      },
+      onRequestLoot: (encounter, round, onPicked) => this.openLootModal(encounter, round, onPicked),
+      onStageClear: (elapsed, stars, bankedSource) => this.settleClear(stars, bankedSource),
+      onStageFail: () => this.saveEconomy(),
       onGoAssembly: () => this.goScreen('assembly'),
       onGoLevelSelect: () => this.goScreen('select'),
       onRetry: () => this.enterStage(this.currentStageNumber, false),
@@ -286,8 +293,15 @@ export class App {
 
     window.addEventListener('keydown', this.onGlobalKey);
 
+    const savedEconomy = loadEconomy();
+    this.source = savedEconomy.source;
+    this.clearedLevels = savedEconomy.clearedLevels;
+    for (const key of Object.keys(this.clearedLevels)) {
+      if (this.clearedLevels[key]?.cleared) this.clearedStages.add(Number(key.split('-')[1]));
+    }
     this.stats = deriveStats(this.creature, PART_DEFS, SYNERGIES);
     this.refresh();
+    this.refreshSourceUI();
     this.applyScreenImmediate('title');
     this.player.update(0.016, performance.now() / 1000, false);
     this.loop(performance.now());
@@ -361,31 +375,83 @@ export class App {
 
   private openLootModal(
     encounter: RuntimeEncounter,
-    onPicked: (nextStats: CreatureStats) => void,
+    round: 1 | 2 | 3,
+    onPicked: (option: LootOption, nextStats: CreatureStats) => void,
   ): void {
     const pool = encounter.dropPool ?? [];
-    const seed = (this.lootSeed ^ Math.round(encounter.spawnX * 1000)) >>> 0;
+    const seed = (this.lootSeed ^ Math.round(encounter.spawnX * 1000) ^ (round * 2654435761)) >>> 0;
     this.lootSeed = (Math.imul(this.lootSeed, 1664525) + 1013904223) >>> 0;
-    const options = rollThreeRewards(pool, this.creature, seed, encounter.isBoss);
-    this.rewardModal.open(encounter.name, encounter.isBoss ? 3 : 1, options, (pickedDef) => {
-      this.ownedIds.add(pickedDef.id);
-      const res = applyEdit(this.creature, {
-        type: 'equipOrUpgrade',
-        slot: pickedDef.slot,
-        defId: pickedDef.id,
-      });
-      if (res.ok) {
-        this.creature = res.creature;
-        this.stats = res.stats;
-        this.player.setCreature(this.creature);
-        this.player.flashSlot(pickedDef.slot);
-        this.showToast(`获得并装备：${pickedDef.name.zh}！`, 'ok');
-      } else {
-        this.showToast(`「${pickedDef.name.zh}」已收入零件背包！`, 'info');
+    const options = buildLootOptions(this.creature, pool, {
+      seed,
+      round,
+      isBoss: round === 3,
+    });
+    this.rewardModal.open(encounter.name, round, 3, options, (option) => {
+      if (option.kind === 'part' && option.def) {
+        const def = option.def;
+        this.ownedIds.add(def.id);
+        const res = applyEdit(this.creature, {
+          type: 'equipOrUpgrade',
+          slot: def.slot,
+          defId: def.id,
+        });
+        if (res.ok) {
+          this.creature = res.creature;
+          this.stats = res.stats;
+          this.player.setCreature(this.creature);
+          this.player.flashSlot(def.slot);
+          this.showToast(`获得并装备：${def.name.zh}！`, 'ok');
+        } else {
+          this.showToast(`「${def.name.zh}」已收入零件背包！`, 'info');
+        }
+      } else if (option.kind === 'siphon') {
+        this.showToast('生命汲取：立即回复生命', 'ok');
+      } else if (option.kind === 'shield') {
+        this.showToast('临时进化护盾：本关减伤', 'ok');
+      } else if (option.kind === 'bank') {
+        this.showToast(`暂存 +${option.effect?.source ?? 15} 原初源质（通关落袋）`, 'ok');
       }
       this.refresh();
-      onPicked(this.stats);
+      onPicked(option, this.stats);
     });
+  }
+
+  private settleClear(stars: number, bankedSource: number): SettleOutcome & { firstClear: boolean; baseSource: number; starBonus: number } {
+    const stage = runtimeForStage(this.currentStageNumber);
+    const previous = this.clearedLevels[stage.id];
+    const firstClear = !previous?.cleared;
+    const outcome = settleStage(
+      stage.id,
+      { cleared: true, stars, bankedSource, firstClear },
+      { source: this.source, clearedLevels: this.clearedLevels },
+    );
+    const previousStars = previous?.stars ?? 0;
+    const baseSource = firstClear ? SOURCE_FIRST_CLEAR : SOURCE_REPEAT_CLEAR;
+    const starBonus = stars >= 3 && previousStars < 3 ? SOURCE_THREE_STAR_BONUS : 0;
+    this.source += outcome.sourceDelta;
+    this.clearedLevels = {
+      ...this.clearedLevels,
+      [stage.id]: {
+        cleared: true,
+        stars: Math.max(previous?.stars ?? 0, outcome.stars),
+      },
+    };
+    this.clearedStages.add(this.currentStageNumber);
+    this.stage1Cleared = this.clearedStages.has(1);
+    this.saveEconomy();
+    this.titleScreen.setSummary(this.ownedIds.size, this.stage1Cleared);
+    this.refreshSourceUI();
+    return { ...outcome, firstClear, baseSource, starBonus };
+  }
+
+  private saveEconomy(): void {
+    saveEconomy(this.source, this.clearedLevels);
+    this.refreshSourceUI();
+  }
+
+  private refreshSourceUI(): void {
+    if (this.sourceChip) this.sourceChip.textContent = `源质 ${this.source}`;
+    this.titleScreen?.setSource(this.source);
   }
 
   /* ==========================================================================
@@ -620,8 +686,13 @@ export class App {
     this.ownedIds.clear();
     this.sandboxMode = false;
     this.stage1Cleared = false;
+    this.source = 0;
+    this.clearedLevels = {};
+    this.clearedStages.clear();
+    saveEconomy(0, {});
     this.undoBtn.disabled = true;
     this.refresh();
+    this.refreshSourceUI();
     this.titleScreen.setSummary(0, false);
     this.showToast('已重置肉鸽存档，光鸡重新出发！', 'info');
   }
@@ -635,6 +706,7 @@ export class App {
     const bodyCount = this.creature.slots.body.length;
     this.countEl.textContent = `已装 ${countParts(this.creature)} 项 · 躯干拼色 ${bodyCount}/3`;
     this.renderNotes(synergyNotes(this.creature, PART_DEFS, SYNERGIES));
+    this.refreshSourceUI();
   }
 
   private renderNotes(notes: readonly SynergyNote[]): void {
@@ -685,5 +757,35 @@ export class App {
     this.player.dispose();
     this.scene.dispose();
     this.root.replaceChildren();
+  }
+}
+
+
+const ECONOMY_STORAGE_KEY = 'build-a-chick.economy.v1';
+
+function loadEconomy(): { source: number; clearedLevels: Record<string, { stars?: number; cleared?: boolean }> } {
+  try {
+    const raw = localStorage.getItem(ECONOMY_STORAGE_KEY);
+    if (!raw) return { source: 0, clearedLevels: {} };
+    const parsed = JSON.parse(raw) as {
+      source?: unknown;
+      clearedLevels?: unknown;
+    };
+    const source = typeof parsed.source === 'number' && Number.isFinite(parsed.source) ? Math.max(0, Math.round(parsed.source)) : 0;
+    const clearedLevels =
+      parsed.clearedLevels && typeof parsed.clearedLevels === 'object'
+        ? (parsed.clearedLevels as Record<string, { stars?: number; cleared?: boolean }>)
+        : {};
+    return { source, clearedLevels };
+  } catch {
+    return { source: 0, clearedLevels: {} };
+  }
+}
+
+function saveEconomy(source: number, clearedLevels: Record<string, { stars?: number; cleared?: boolean }>): void {
+  try {
+    localStorage.setItem(ECONOMY_STORAGE_KEY, JSON.stringify({ source, clearedLevels }));
+  } catch {
+    /* 本地存储不可用时只保留内存态 */
   }
 }

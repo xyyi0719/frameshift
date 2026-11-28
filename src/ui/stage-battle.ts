@@ -20,6 +20,8 @@ import {
   type PilotInput,
   type PilotState,
   type PilotThreat,
+  type LootOption,
+  type SettleOutcome,
 } from '../core';
 import type { ChickModel } from '../render3d/chick';
 import { EnemyModel3D } from '../render3d/enemies';
@@ -54,6 +56,7 @@ interface ActiveEnemy {
   phase: 1 | 2;
   moveState: BossMoveState;
   moveDef: BossMoveDef | null;
+  wave: 0 | 1 | 2;
 }
 
 interface PlayerState {
@@ -107,9 +110,15 @@ interface FloatingTag {
 export interface StageBattleCallbacks {
   onRequestLoot: (
     encounter: RuntimeEncounter,
-    onPicked: (nextStats: CreatureStats) => void,
+    round: 1 | 2 | 3,
+    onPicked: (option: LootOption, nextStats: CreatureStats) => void,
   ) => void;
-  onStageClear: (elapsedSec: number) => void;
+  onStageClear: (
+    elapsedSec: number,
+    stars: number,
+    bankedSource: number,
+  ) => SettleOutcome & { firstClear: boolean; baseSource: number; starBonus: number };
+  onStageFail: (elapsedSec: number, bankedSource: number) => void;
   onGoAssembly: () => void;
   onGoLevelSelect: () => void;
   onRetry: () => void;
@@ -150,6 +159,7 @@ export class StageBattleArena {
   private readonly minimapTrack: HTMLElement;
   private readonly minimapPlayerDot: HTMLElement;
   private readonly minimapStatus: HTMLElement;
+  private readonly lootProgress: HTMLElement;
   private readonly minimapTitle: HTMLElement;
   private readonly minimapFlag: HTMLElement;
   private readonly resultEyebrow: HTMLElement;
@@ -187,6 +197,11 @@ export class StageBattleArena {
   private userPaused = false;
   private lootPaused = false;
   private lootIntroPending = false;
+  private lootServed = 0;
+  private bankedSource = 0;
+  private shieldHp = 0;
+  private readonly waveLooted = [false, false, false];
+  private readonly waveOf = new Map<string, 0 | 1 | 2>();
   private finished = false;
   private speed: 1 | 2 = 1;
   private accumulator = 0;
@@ -275,6 +290,8 @@ export class StageBattleArena {
     this.minimapStatus = el('div', 'minimap-status', '距离终点 36m · 起点教学区');
     this.minimapEl.append(mmHead, this.minimapTrack, this.minimapStatus);
 
+    this.lootProgress = el('div', 'loot-progress', '战利品 0/3');
+    this.minimapEl.append(this.lootProgress);
     this.hud.append(pBox, this.targetPanel, this.minimapEl);
 
     // 3. 生物学习科普提示条（遇新生物时顶部柔和弹出）
@@ -421,6 +438,14 @@ export class StageBattleArena {
     this.bossTick = 0;
     this.bossFx.clear();
     this.speed = 1;
+    this.lootServed = 0;
+    this.bankedSource = 0;
+    this.shieldHp = 0;
+    this.waveLooted[0] = false;
+    this.waveLooted[1] = false;
+    this.waveLooted[2] = false;
+    this.waveOf.clear();
+    this.lootProgress.textContent = '战利品 0/3';
     this.scene.setTheme(stage.theme, stage.length, stage.hurdleX);
     this.pauseCover.hidden = true;
     this.updateAutoBar();
@@ -447,7 +472,20 @@ export class StageBattleArena {
       jumpedInStep: false,
     };
 
-    // 在 36m 跑道上生成所有单细胞小怪、小动物小怪与关底 BOSS！
+    // 每关固定 3 次三选一：两组小怪 + BOSS。遭遇按顺序切成两波。
+    const mobs = stage.encounters.filter((enc) => !enc.isBoss);
+    const firstWaveCount = Math.ceil(mobs.length / 2);
+    let mobRank = 0;
+    stage.encounters.forEach((enc) => {
+      if (enc.isBoss) {
+        this.waveOf.set(enc.id, 2);
+      } else {
+        this.waveOf.set(enc.id, mobRank < firstWaveCount ? 0 : 1);
+        mobRank += 1;
+      }
+    });
+
+    // 在跑道上生成所有小怪与关底 BOSS！
     this.enemies = stage.encounters.map((def) => {
       const model = new EnemyModel3D(def.kind);
       model.setWorld(def.spawnX, 0, 0);
@@ -464,7 +502,8 @@ export class StageBattleArena {
         def,
         model,
         x: def.spawnX,
-        y: 0,
+        y: def.aiStyle === 'flyer' ? 0.85 : def.kind === 'boss_eagle_king' ? 0.6 : 0,
+        wave: this.waveOf.get(def.id) ?? 0,
         vx: 0,
         vy: 0,
         facing: -1,
@@ -951,10 +990,19 @@ export class StageBattleArena {
       this.spawnCallout(this.playerModel, '铁盾格挡！', 'accent');
     }
     const finalDmg = Math.max(1, Math.round(dmg));
-    this.p.hp = Math.max(0, this.p.hp - finalDmg);
+    let remaining = finalDmg;
+    if (this.shieldHp > 0) {
+      const absorbed = Math.min(this.shieldHp, remaining);
+      this.shieldHp = Math.max(0, this.shieldHp - absorbed);
+      remaining -= absorbed;
+      this.spawnCallout(this.playerModel, `护盾 -${absorbed}`, 'accent');
+    }
+    if (remaining > 0) {
+      this.p.hp = Math.max(0, this.p.hp - remaining);
+      this.spawnCallout(this.playerModel, `-${remaining}`, 'bad');
+    }
     this.playerModel.hit(performance.now() / 1000);
     this.scene.shake(performance.now(), 0.06);
-    this.spawnCallout(this.playerModel, `-${finalDmg}`, 'bad');
 
     // 玩家反伤 / 河豚弹开
     if (opts.melee && fromEnemy.alive) {
@@ -994,41 +1042,75 @@ export class StageBattleArena {
       }
     }, 650);
 
-    // 观察式教学第 4 步：第一次掉落在战斗后出现，先让玩家看清教学再弹三选一。
-    if (en.def.triggersLoot && en.def.dropPool && en.def.dropPool.length > 0) {
-      this.lootPaused = true;
-      this.paused = true;
-      this.accumulator = 0;
-      this.updateAutoBar();
-      const openLoot = (): void => {
-        this.lootIntroPending = false;
-        if (!this.active || this.finished) return;
-        this.cb.onRequestLoot(en.def, (nextStats) => {
-          const hpDelta = Math.max(0, nextStats.hp - this.p.maxHp);
-          this.playerStats = nextStats;
-          this.p.maxHp = nextStats.hp;
-          // 升级进化时顺带回一小口血保持闯关爽感
-          this.p.hp = Math.min(this.p.maxHp, this.p.hp + hpDelta + Math.round(this.p.maxHp * 0.25));
-          this.lootPaused = false;
-          this.paused = this.userPaused;
-          if (this.tutorialStep === 'loot') this.finishTutorial();
-          this.updateAutoBar();
-          this.spawnCallout(this.playerModel, '进化变身！', 'combo');
-          this.updatePlayerBar();
-
-          if (en.def.isBoss) {
-            this.showBioFact('BOSS 击倒！', '终点旗帜就在前方！冲过终点拱门完成第 1 关！');
-          }
-        });
-      };
-      if (this.tutorialStep !== 'done' && !this.tutorialDoneOnce) {
-        this.setTutorialStep('loot');
-        this.lootIntroPending = true;
-        window.setTimeout(openLoot, 1100);
-      } else {
-        openLoot();
-      }
+    // 每关固定 3 次：两波小怪 + BOSS；波内全灭才触发一次。
+    const wave = en.wave;
+    if (!this.waveLooted[wave] && !this.enemies.some((other) => other.alive && other.wave === wave)) {
+      this.waveLooted[wave] = true;
+      this.triggerLoot(wave, en);
     }
+  }
+
+  private triggerLoot(wave: 0 | 1 | 2, fallen: ActiveEnemy): void {
+    const round = Math.min(3, wave + 1) as 1 | 2 | 3;
+    this.lootServed = Math.max(this.lootServed, round);
+    this.lootProgress.textContent = `战利品 ${this.lootServed}/3`;
+    const members = this.enemies.filter((en) => en.wave === wave);
+    const provider =
+      members.find((en) => (en.def.dropPool?.length ?? 0) > 0) ??
+      this.enemies.find((en) => (en.def.dropPool?.length ?? 0) > 0);
+    const encounter = provider?.def ?? fallen.def;
+
+    this.lootPaused = true;
+    this.paused = true;
+    this.accumulator = 0;
+    this.updateAutoBar();
+
+    const openLoot = (): void => {
+      this.lootIntroPending = false;
+      if (!this.active || this.finished) return;
+      this.cb.onRequestLoot(encounter, round, (option, nextStats) => {
+        this.applyLootPick(option, nextStats);
+        this.lootPaused = false;
+        this.paused = this.userPaused;
+        if (this.tutorialStep === 'loot') this.finishTutorial();
+        this.updateAutoBar();
+        this.updatePlayerBar();
+        if (round === 3) {
+          this.showBioFact('BOSS 击倒！', '终点旗帜就在前方！冲过终点拱门完成本关！');
+        }
+      });
+    };
+
+    if (round === 1 && this.tutorialStep !== 'done' && !this.tutorialDoneOnce) {
+      this.setTutorialStep('loot');
+      this.lootIntroPending = true;
+      window.setTimeout(openLoot, 700);
+    } else {
+      openLoot();
+    }
+  }
+
+  private applyLootPick(option: LootOption, nextStats: CreatureStats): void {
+    const hpDelta = Math.max(0, nextStats.hp - this.p.maxHp);
+    this.playerStats = nextStats;
+    this.p.maxHp = nextStats.hp;
+    if (hpDelta > 0) this.p.hp = Math.min(this.p.maxHp, this.p.hp + hpDelta);
+
+    if (option.kind === 'part') {
+      this.spawnCallout(this.playerModel, '进化变身！', 'combo');
+    } else if (option.kind === 'siphon') {
+      const heal = Math.round(this.p.maxHp * (option.effect?.healRatio ?? 0.3));
+      this.p.hp = Math.min(this.p.maxHp, this.p.hp + heal);
+      this.spawnCallout(this.playerModel, `生命汲取 +${heal}`, 'heal');
+    } else if (option.kind === 'shield') {
+      const shield = Math.round(this.p.maxHp * (option.effect?.shieldRatio ?? 0.25));
+      this.shieldHp = Math.max(this.shieldHp, shield);
+      this.spawnCallout(this.playerModel, `进化护盾 +${shield}`, 'accent');
+    } else if (option.kind === 'bank') {
+      this.bankedSource += option.effect?.source ?? 15;
+      this.spawnCallout(this.playerModel, `暂存源质 +${option.effect?.source ?? 15}`, 'combo');
+    }
+    this.p.hp = Math.min(this.p.maxHp, this.p.hp);
   }
 
   update(dt: number, now: number): void {
@@ -1186,12 +1268,14 @@ export class StageBattleArena {
     if ((!boss || !boss.alive) && this.p.x >= this.stage.length - 0.8) {
       this.finished = true;
       this.cleanupFx();
-      this.showVictory();
-      this.cb.onStageClear(this.elapsed);
+      const stars = this.starsForClear();
+      const outcome = this.cb.onStageClear(this.elapsed, stars, this.bankedSource);
+      this.showVictory(stars, outcome);
     } else if (this.p.hp <= 0) {
       this.finished = true;
       this.playerModel.setDown(true);
       this.cleanupFx();
+      this.cb.onStageFail(this.elapsed, this.bankedSource);
       this.showDefeat();
     }
   }
@@ -1233,10 +1317,16 @@ export class StageBattleArena {
       }
 
       const prevY = en.y;
-      en.vy += GRAVITY * dt;
+      const flyer = en.def.aiStyle === 'flyer' || en.def.kind === 'boss_eagle_king';
+      if (flyer) {
+        en.vy = 0;
+        en.y = (en.def.kind === 'boss_eagle_king' ? 0.6 : 0.82) + Math.sin(performance.now() / 420 + en.x) * 0.1;
+      } else {
+        en.vy += GRAVITY * dt;
+      }
       en.x = Math.min(this.arenaMaxX, Math.max(this.hasHurdle ? this.hurdleX + 1.2 : 0.6, en.x + en.vx * dt));
-      en.y += en.vy * dt;
-      if (en.y <= 0) {
+      if (!flyer) en.y += en.vy * dt;
+      if (!flyer && en.y <= 0) {
         if (!en.def.isBoss && prevY > 0.85 && dist <= 2.1) {
           this.damagePlayer(en.def.atk, en, { canHitAir: false, melee: false });
         }
@@ -1351,12 +1441,16 @@ export class StageBattleArena {
     this.bossTellLabel.textContent = `蓄力 · ${move.name.zh}`;
     this.bossTellLabel.hidden = false;
     this.positionBossTell(en);
-    if (move.tell === 'circle') {
-      this.bossFx.showCircle(this.p.x, 0, move.radius ?? 2.6, duration, now);
-    } else if (move.tell === 'line') {
+    // A 的 eagle.dive 数据当前 tell='line'，但视觉需求是俯冲落点红圈；
+    // 先按用户指定做圆形落点，并在汇报中标注这条数据差异。
+    const tell = move.id === 'eagle.dive' ? 'circle' : move.tell;
+    if (tell === 'circle') {
+      const radius = move.id === 'eagle.dive' ? Math.max(2.8, move.radius ?? 0) : move.radius ?? 2.6;
+      this.bossFx.showCircle(this.p.x, 0, radius, duration, now);
+    } else if (tell === 'line') {
       const dir = this.p.x >= en.x ? 1 : -1;
       const angle = dir > 0 ? 0 : Math.PI;
-      const length = Math.min(12, Math.max(3.2, Math.abs(this.p.x - en.x) + 2.2));
+      const length = move.id === 'croc.deathroll' ? 4.5 : Math.min(12, Math.max(3.2, Math.abs(this.p.x - en.x) + 2.2));
       this.bossFx.showLine(en.x, 0, angle, length, 1.35, duration, now);
     } else if (move.tell === 'self') {
       this.bossFx.showSelf(en.x, en.y + 0.85, 0, duration, now);
@@ -1484,7 +1578,8 @@ export class StageBattleArena {
   private updatePlayerBar(): void {
     const pct = Math.max(0, Math.min(100, (this.p.hp / Math.max(1, this.p.maxHp)) * 100));
     this.playerHpFill.style.width = `${pct}%`;
-    this.playerHpText.textContent = `${Math.ceil(this.p.hp)} / ${this.p.maxHp}`;
+    const shield = this.shieldHp > 0 ? ` · 盾 ${Math.ceil(this.shieldHp)}` : '';
+    this.playerHpText.textContent = `${Math.ceil(this.p.hp)} / ${this.p.maxHp}${shield}`;
   }
 
   private updateTargetBar(): void {
@@ -1542,31 +1637,46 @@ export class StageBattleArena {
     });
   }
 
-  private showVictory(): void {
+  private starsForClear(): number {
+    const ratio = this.p.hp / Math.max(1, this.p.maxHp);
+    return ratio >= 0.6 ? 3 : ratio >= 0.25 ? 2 : 1;
+  }
+
+  private showVictory(
+    stars: number,
+    outcome: SettleOutcome & { firstClear: boolean; baseSource: number; starBonus: number },
+  ): void {
     this.resultTitle.textContent = `第 ${this.stage.number} 关通关！`;
     this.resultTitle.className = 'result-title left';
     this.resultSub.textContent = `${this.stage.name} · 自动战斗完成，抵达终点！`;
     this.resultStats.replaceChildren();
     this.addStat('通关用时', `${this.elapsed.toFixed(1)}s`);
+    this.addStat('星级', '★'.repeat(stars) + '☆'.repeat(3 - stars));
     this.addStat('剩余生命', `${Math.ceil(this.p.hp)} HP`);
-    this.addStat('击败敌人', `${this.enemies.length} / ${this.enemies.length}`);
+    this.addStat('源质总计', `+${outcome.sourceDelta}`, 'source');
+    this.addStat(outcome.firstClear ? '首通源质' : '重复通关', `+${outcome.baseSource}`, 'source');
+    if (outcome.starBonus > 0) this.addStat('三星奖励', `+${outcome.starBonus}`, 'source');
+    if (this.bankedSource > 0) this.addStat('暂存落袋', `+${this.bankedSource}`, 'source');
     this.resultModal.hidden = false;
   }
 
   private showDefeat(): void {
     this.resultTitle.textContent = t('battle.lose');
     this.resultTitle.className = 'result-title right';
-    this.resultSub.textContent = '挑战失败！已获得的进化零件都保留在背包里，回去改装后再战！';
+    this.resultSub.textContent = '挑战失败！已获得的进化零件保留，暂存源质作废，回去改装再战！';
     this.resultStats.replaceChildren();
     const defeated = this.enemies.filter((e) => !e.alive).length;
     this.addStat('已推进距离', `${Math.round(this.p.x)} / ${this.stage.length}m`);
     this.addStat('已击败敌人', `${defeated} / ${this.enemies.length}`);
     this.addStat('坚持用时', `${this.elapsed.toFixed(1)}s`);
+    if (this.bankedSource > 0) {
+      this.addStat('暂存源质', `+${this.bankedSource} · 阵亡作废`, 'bad');
+    }
     this.resultModal.hidden = false;
   }
 
-  private addStat(label: string, value: string): void {
-    const box = el('div', 'result-stat');
+  private addStat(label: string, value: string, tone?: 'source' | 'bad'): void {
+    const box = el('div', `result-stat${tone ? ` ${tone}` : ''}`);
     box.append(el('span', '', label), el('b', '', value));
     this.resultStats.append(box);
   }

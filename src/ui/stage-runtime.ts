@@ -14,13 +14,21 @@ import {
   STAGE1_LENGTH,
   STAGE2_ENCOUNTERS,
   STAGE2_LENGTH,
+  STAGE3_ENCOUNTERS,
+  STAGE3_LENGTH,
+  STAGE4_ENCOUNTERS,
+  STAGE4_LENGTH,
+  CROC_KING_MOVES,
+  CROC_KING_PROFILE,
+  EAGLE_KING_MOVES,
+  EAGLE_KING_PROFILE,
   TURTLE_KING_MOVES,
   TURTLE_KING_PROFILE,
   type BossMoveDef,
   type LevelDirectoryItem,
 } from '../core';
 
-export type StageTheme = 'pond' | 'quarry';
+export type StageTheme = 'pond' | 'quarry' | 'swamp' | 'sky';
 
 export interface RuntimeEncounter {
   readonly id: string;
@@ -83,22 +91,52 @@ export function stage2Runtime(): StageRuntime {
   };
 }
 
+export function stage3Runtime(): StageRuntime {
+  return {
+    number: 3,
+    id: 'stage-3',
+    name: LEVEL_DIRECTORY.find((item) => item.number === 3)?.name ?? '沼泽巨鳄王',
+    length: STAGE3_LENGTH,
+    hurdleX: -1,
+    theme: 'swamp',
+    encounters: STAGE3_ENCOUNTERS,
+    bossMoves: CROC_KING_MOVES,
+    bossName: CROC_KING_PROFILE.name.zh,
+    placeholder: false,
+  };
+}
+
+export function stage4Runtime(): StageRuntime {
+  return {
+    number: 4,
+    id: 'stage-4',
+    name: LEVEL_DIRECTORY.find((item) => item.number === 4)?.name ?? '疾风鹰王',
+    length: STAGE4_LENGTH,
+    hurdleX: -1,
+    theme: 'sky',
+    encounters: STAGE4_ENCOUNTERS,
+    bossMoves: EAGLE_KING_MOVES,
+    bossName: EAGLE_KING_PROFILE.name.zh,
+    placeholder: false,
+  };
+}
+
 export function runtimeForStage(number: number): StageRuntime {
-  return number === 2 ? stage2Runtime() : stage1Runtime();
+  if (number === 2) return stage2Runtime();
+  if (number === 3) return stage3Runtime();
+  if (number === 4) return stage4Runtime();
+  return stage1Runtime();
 }
 
 /** 1-2 解锁；其余沿用 A 的目录锁定态（1-3 ~ 1-8）。 */
 export function runtimeDirectory(): LevelDirectoryItem[] {
   return LEVEL_DIRECTORY.map((item) => {
-    if (item.number !== 2) return item;
+    if (item.number < 2 || item.number > 4) return item;
     return {
       ...item,
       unlocked: true,
-      badge: '可玩 · 1-2',
-      enemiesPreview: [
-        ...item.enemiesPreview.filter((name) => !name.startsWith('BOSS')),
-        TURTLE_KING_PROFILE.name.zh,
-      ],
+      badge: `可玩 · 1-${item.number}`,
+      enemiesPreview: item.enemiesPreview,
     };
   });
 }

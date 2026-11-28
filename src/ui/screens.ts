@@ -70,6 +70,7 @@ export interface TitleCallbacks {
 export class TitleScreen {
   readonly el: HTMLElement;
   private readonly statusEl: HTMLElement;
+  private readonly sourceEl: HTMLElement;
 
   constructor(host: HTMLElement, cb: TitleCallbacks) {
     this.el = el('section', 'title-screen');
@@ -101,7 +102,8 @@ export class TitleScreen {
     actions.append(startBtn, selectBtn, resetBtn);
 
     this.statusEl = el('div', 'title-status', '按 F3 查看性能 · 进入关卡后自动战斗，不用碰键盘');
-    this.el.append(hero, actions, this.statusEl);
+    this.sourceEl = el('div', 'title-source', '原初源质 0');
+    this.el.append(this.sourceEl, hero, actions, this.statusEl);
     host.appendChild(this.el);
   }
 
@@ -109,6 +111,10 @@ export class TitleScreen {
     this.statusEl.textContent = stage1Cleared
       ? `已通关第 1 关 · 当前已收集 ${ownedCount} / 36 件动物与机械零件 · 按 F3 查看性能`
       : `肉鸽新局已就绪 · 已收集 ${ownedCount} / 36 件零件 · 路线：主页面 → 装配 → 选关 → 闯关`;
+  }
+
+  setSource(source: number): void {
+    this.sourceEl.textContent = `原初源质 ${source}`;
   }
 
   setVisible(visible: boolean): void {

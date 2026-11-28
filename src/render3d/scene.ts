@@ -50,6 +50,14 @@ export class SceneView {
   private flagMesh: THREE.Mesh | null = null;
   private readonly sporeOrbs: THREE.Mesh[] = [];
   private readonly quarryGroup = new THREE.Group();
+  private readonly swampGroup = new THREE.Group();
+  private readonly skyGroup = new THREE.Group();
+  private readonly treeGroup = new THREE.Group();
+  private readonly hillGroup = new THREE.Group();
+  private fenceMesh: THREE.Mesh | null = null;
+  private lawnMesh: THREE.Mesh | null = null;
+  private pondMesh: THREE.Mesh | null = null;
+  private levelCamLift = 0;
   private lawnMat: THREE.MeshToonMaterial | null = null;
   private trackMat: THREE.MeshToonMaterial | null = null;
   private pondMat: THREE.MeshBasicMaterial | null = null;
@@ -170,6 +178,8 @@ export class SceneView {
   /** 第 1 关 2.5D 横版 3D 立体场景：36m 池畔跑道、栅栏、树木、远山、教学木桩、终点旗帜拱门 */
   private buildLevelEnv(): void {
     const totalLen = this.levelLength + 18;
+    this.treeGroup.clear();
+    this.hillGroup.clear();
     const centerX = this.levelLength / 2;
 
     // 主草地大底面
@@ -178,6 +188,7 @@ export class SceneView {
       new THREE.PlaneGeometry(totalLen + 20, 34),
       this.lawnMat,
     );
+    this.lawnMesh = lawn;
     lawn.rotation.x = -Math.PI / 2;
     lawn.position.set(centerX, -0.02, -4);
     this.levelGroup.add(lawn);
@@ -188,6 +199,7 @@ export class SceneView {
       new THREE.PlaneGeometry(totalLen + 10, 4.8),
       this.pondMat,
     );
+    this.pondMesh = pond;
     pond.rotation.x = -Math.PI / 2;
     pond.position.set(centerX, 0.005, -5.6);
     this.levelGroup.add(pond);
@@ -230,6 +242,7 @@ export class SceneView {
       mergeGeometries(fenceGeos, false) ?? new THREE.BufferGeometry(),
       toonMaterial({ color: 0xb88652 }),
     );
+    this.fenceMesh = fence;
     this.levelGroup.add(fence);
 
     if (this.levelHurdle >= 0) {
@@ -255,9 +268,10 @@ export class SceneView {
     for (let x = -2; x <= this.levelLength + 6; x += 5.2) {
       const z = -3.4 - ((x * 7) % 3) * 1.4;
       const scale = 0.85 + ((Math.abs(x) * 13) % 5) * 0.14;
-      this.levelGroup.add(this.makeTree(x, z, scale));
+      this.treeGroup.add(this.makeTree(x, z, scale));
     }
 
+    this.levelGroup.add(this.treeGroup, this.hillGroup);
     // 远景山丘
     for (let x = -4; x <= this.levelLength + 12; x += 9.5) {
       const h = 4.2 + ((Math.abs(x) * 3) % 4) * 1.1;
@@ -266,7 +280,7 @@ export class SceneView {
         toonMaterial({ color: 0x8cc9b8 }),
       );
       hill.position.set(x, h / 2 - 0.2, -13.5);
-      this.levelGroup.add(hill);
+      this.hillGroup.add(hill);
     }
 
     // 飘浮发光微生物孢子球（在池畔上方漂浮，营造生命起源感）
@@ -341,10 +355,69 @@ export class SceneView {
       this.quarryGroup.add(wet);
     }
     this.levelGroup.add(this.quarryGroup);
+
+    // 1-3 沼泽：芦苇、莲叶、暗水
+    this.swampGroup.visible = false;
+    this.swampGroup.clear();
+    const reedMat = toonMaterial({ color: 0x687a3c });
+    const reedTop = toonMaterial({ color: 0x9d8b42 });
+    const lilyMat = toonMaterial({ color: 0x4e7b4c });
+    for (let x = -2; x <= this.levelLength + 6; x += 3.4) {
+      const z = -3.2 - ((Math.abs(x) * 3) % 3) * 0.5;
+      for (let k = 0; k < 3; k += 1) {
+        const reed = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.045, 1.3 + k * 0.22, 4), reedMat);
+        reed.position.set(x + k * 0.15, 0.65, z + k * 0.08);
+        reed.rotation.z = (k - 1) * 0.06;
+        this.swampGroup.add(reed);
+        const tip = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.26, 4), reedTop);
+        tip.position.set(reed.position.x, 1.35 + k * 0.2, reed.position.z);
+        this.swampGroup.add(tip);
+      }
+      if (Math.abs(x) % 7 < 3) {
+        const lily = new THREE.Mesh(new THREE.CircleGeometry(0.5, 8), lilyMat);
+        lily.rotation.x = -Math.PI / 2;
+        lily.position.set(x + 1.1, 0.012, -4.3);
+        this.swampGroup.add(lily);
+      }
+    }
+    this.levelGroup.add(this.swampGroup);
+
+    // 1-4 高空：云团 + 浮岛
+    this.skyGroup.visible = false;
+    this.skyGroup.clear();
+    const cloudMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.82 });
+    const islandMat = toonMaterial({ color: 0x8f9b78 });
+    const islandTop = toonMaterial({ color: 0x9fc07b });
+    for (let x = -4; x <= this.levelLength + 8; x += 7.2) {
+      const cloud = new THREE.Group();
+      for (let k = 0; k < 5; k += 1) {
+        const puff = new THREE.Mesh(new THREE.SphereGeometry(0.8 + (k % 3) * 0.35, 8, 5), cloudMat);
+        puff.position.set((k - 2) * 0.55, (k % 2) * 0.25, (k % 3 - 1) * 0.3);
+        puff.scale.y = 0.55;
+        cloud.add(puff);
+      }
+      cloud.position.set(x, 4.2 + (Math.abs(x) % 3) * 0.5, -7.5);
+      this.skyGroup.add(cloud);
+    }
+    for (const [x, z, s] of [[5, -6.0, 1.2], [19, -7.0, 1.5], [34, -6.2, 1.1], [47, -6.8, 1.4]] as const) {
+      const island = new THREE.Mesh(new THREE.ConeGeometry(1.5, 1.6, 7), islandMat);
+      island.rotation.x = Math.PI;
+      island.position.set(x, 1.2, z);
+      island.scale.set(s, 1.1, s);
+      const top = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.5, 0.18, 7), islandTop);
+      top.position.set(x, 2.0, z);
+      top.scale.set(s, 1, s);
+      this.skyGroup.add(island, top);
+    }
+    this.levelGroup.add(this.skyGroup);
   }
 
   /** 切换关卡地貌；长度/木桩变化时重建整条关卡几何。 */
-  setTheme(theme: 'pond' | 'quarry', length = STAGE1_LENGTH, hurdleX = STAGE1_HURDLE_X): void {
+  setTheme(
+    theme: 'pond' | 'quarry' | 'swamp' | 'sky',
+    length = STAGE1_LENGTH,
+    hurdleX = STAGE1_HURDLE_X,
+  ): void {
     const needRebuild = Math.abs(this.levelLength - length) > 1e-6 || this.levelHurdle !== hurdleX;
     this.levelLength = length;
     this.levelHurdle = hurdleX;
@@ -355,9 +428,18 @@ export class SceneView {
       this.buildLevelEnv();
     }
     this.quarryGroup.visible = theme === 'quarry';
-    if (this.lawnMat) this.lawnMat.color.setHex(theme === 'quarry' ? 0xb8c39b : 0x9ad47e);
-    if (this.trackMat) this.trackMat.color.setHex(theme === 'quarry' ? 0xcbbd96 : 0xebd9ae);
-    if (this.pondMat) this.pondMat.color.setHex(theme === 'quarry' ? 0x8bc7cf : 0x73d2e6);
+    this.swampGroup.visible = theme === 'swamp';
+    this.skyGroup.visible = theme === 'sky';
+    this.lawnMesh && (this.lawnMesh.visible = theme !== 'sky');
+    this.pondMesh && (this.pondMesh.visible = theme !== 'sky');
+    this.treeGroup.visible = theme !== 'sky';
+    this.hillGroup.visible = theme !== 'sky';
+    if (this.fenceMesh) this.fenceMesh.visible = theme !== 'sky';
+    for (const orb of this.sporeOrbs) orb.visible = theme === 'pond';
+    if (this.lawnMat) this.lawnMat.color.setHex(theme === 'quarry' ? 0xb8c39b : theme === 'swamp' ? 0x596b4d : 0x9ad47e);
+    if (this.trackMat) this.trackMat.color.setHex(theme === 'quarry' ? 0xcbbd96 : theme === 'swamp' ? 0x776a52 : 0xebd9ae);
+    if (this.pondMat) this.pondMat.color.setHex(theme === 'quarry' ? 0x8bc7cf : theme === 'swamp' ? 0x34554b : 0x73d2e6);
+    this.levelCamLift = theme === 'sky' ? 1.9 : theme === 'swamp' ? -0.25 : 0;
   }
   private makeTree(x: number, z: number, scale: number): THREE.Group {
     const g = new THREE.Group();
@@ -411,8 +493,8 @@ export class SceneView {
     } else {
       // 经典 2.5D 横版微俯角跟随视角（P-037）：一眼看清高度差、跳跃与前路敌人！
       const lookX = this.followX + 1.8;
-      this.desiredPos.set(lookX, 3.7, 11.4);
-      this.desiredTarget.set(lookX, 1.3, 0);
+      this.desiredPos.set(lookX, 3.7 + this.levelCamLift, 11.4);
+      this.desiredTarget.set(lookX, 1.3 + this.levelCamLift * 0.5, 0);
     }
   }
 

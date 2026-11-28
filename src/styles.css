@@ -1919,3 +1919,149 @@ body.is-dragging * { cursor: grabbing !important; }
   .level-grid { grid-template-columns: 1fr; }
   .level-select-title { font-size: 18px; }
 }
+
+/* ==========================================================================
+ * P-058：战利品 3 次/关 + 基因汲取 + 原初源质
+ * ========================================================================== */
+
+.source-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 209, 94, 0.45);
+  border-radius: 999px;
+  background: rgba(255, 196, 61, 0.09);
+  color: #ffe69a;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+.title-source {
+  position: absolute;
+  top: 24px;
+  right: 28px;
+  z-index: 8;
+  padding: 7px 13px;
+  border: 1px solid rgba(255, 209, 94, 0.5);
+  border-radius: 999px;
+  background: rgba(6, 18, 24, 0.72);
+  color: #ffe69a;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+.loot-progress {
+  margin-top: 5px;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  color: var(--amber);
+  text-align: right;
+  letter-spacing: 0.06em;
+}
+
+.reward-modal {
+  width: min(880px, 100%);
+  animation: loot-pop 150ms ease-out;
+}
+.reward-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+}
+.reward-progress {
+  flex: none;
+  padding: 4px 8px;
+  border: 1px solid rgba(95, 227, 200, 0.45);
+  border-radius: 999px;
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  white-space: nowrap;
+}
+.reward-modal.boss-loot {
+  border-color: rgba(255, 203, 80, 0.9);
+  box-shadow: 0 0 0 3px rgba(255, 203, 80, 0.1), 0 30px 80px rgba(0, 0, 0, 0.6);
+}
+.reward-modal.boss-loot .reward-progress { color: #ffe56e; border-color: rgba(255, 203, 80, 0.7); }
+.reward-modal.boss-loot .eyebrow { color: #ffe56e; }
+.reward-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@keyframes loot-pop {
+  from { opacity: 0; transform: translateY(8px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* 转化卡：和零件卡明确区分 */
+.reward-card.conversion {
+  border-color: rgba(159, 180, 196, 0.42);
+  background:
+    linear-gradient(150deg, rgba(150, 170, 190, 0.12), rgba(8, 18, 23, 0.4)),
+    rgba(255, 255, 255, 0.012);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.025);
+}
+.reward-card.conversion:hover { transform: translateY(-3px); }
+.reward-card.conversion.kind-siphon {
+  border-color: rgba(112, 238, 148, 0.65);
+  background: linear-gradient(150deg, rgba(72, 191, 106, 0.18), rgba(8, 22, 18, 0.55));
+}
+.reward-card.conversion.kind-shield {
+  border-color: rgba(106, 190, 255, 0.68);
+  background: linear-gradient(150deg, rgba(59, 134, 215, 0.18), rgba(8, 18, 28, 0.55));
+}
+.reward-card.conversion.kind-bank {
+  border-color: rgba(255, 208, 92, 0.68);
+  background: linear-gradient(150deg, rgba(201, 152, 40, 0.18), rgba(28, 21, 8, 0.55));
+}
+.conversion-icon {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  border: 1px solid currentColor;
+  color: #b9d5dc;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+}
+.kind-siphon .conversion-icon { color: #8affab; }
+.kind-shield .conversion-icon { color: #8dccff; }
+.kind-bank .conversion-icon { color: #ffe17c; }
+.conversion-tag {
+  margin-left: auto;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #b8c9cf;
+  font-size: 8px;
+  letter-spacing: 0.06em;
+}
+.conversion-effect {
+  margin: 7px 0 4px;
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 800;
+  color: #f1fffd;
+}
+.kind-siphon .conversion-effect { color: #a8ffbc; }
+.kind-shield .conversion-effect { color: #a9ddff; }
+.kind-bank .conversion-effect { color: #ffe9a3; }
+
+.result-stat.source { border-color: rgba(255, 209, 94, 0.55); background: rgba(255, 196, 61, 0.08); }
+.result-stat.source b { color: #ffe17c; }
+.result-stat.bad { border-color: rgba(255, 107, 122, 0.55); background: rgba(255, 107, 122, 0.07); }
+.result-stat.bad b { color: #ff9aa5; text-decoration: line-through; text-decoration-thickness: 1.5px; }
+
+@media (max-width: 760px) {
+  .reward-modal { padding: 12px; }
+  .reward-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+  .reward-title { font-size: 17px; }
+  .reward-card { padding: 9px; }
+  .reward-name { font-size: 13px; }
+  .conversion-effect { font-size: 14px; }
+  .title-source { top: 10px; right: 10px; font-size: 9px; padding: 5px 8px; }
+}
