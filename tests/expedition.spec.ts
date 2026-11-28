@@ -212,7 +212,7 @@ describe('练习体验装（12 套官方种子）', () => {
 
 describe('按入口结算差异', () => {
   it('练习：只给重复通关源质、不解锁；远征首通给 09 首通额', () => {
-    const practice = settleStage('stage-3', { cleared: true, stars: 3 }, {}, 'practice');
+    const practice = settleStage('stage-3', { cleared: true, stars: 3, bankedSource: 15 }, {}, 'practice');
     expect(practice.sourceDelta).toBe(18);
     expect(practice.breakdown).toEqual({ firstClear: 0, repeat: 18, banked: 0 });
     expect(practice.unlocked).toEqual([]);

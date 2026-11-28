@@ -261,7 +261,8 @@ export function settleStage(
   // 该口径为对 07 §2.1 的解读，待用户确认。
   const practice = entry === 'practice';
   const firstClear = practice ? false : result.firstClear ?? !previouslyCleared;
-  const banked = Math.max(0, Math.round(result.bankedSource ?? 0));
+  // 练习只给重复通关源质；提纯暂存不在此入口落袋（暂定口径，跟“只给重复通关源质”一致）。
+  const banked = practice ? 0 : Math.max(0, Math.round(result.bankedSource ?? 0));
   const firstClearSource = firstClear ? (STAGE_FIRST_CLEAR_SOURCE[levelId] ?? 0) : 0;
   const repeatSource = practice
     ? repeatClearSource(levelId, stars)
