@@ -11,7 +11,7 @@ import {
 } from '../src/core';
 
 describe('1-2 铁背巨龟王关卡数据与 1-1~1-8 目录', () => {
-  it('目录共 8 关，1-1~1-6 可玩，1-7~1-8 锁定且 BOSS 名照文档', () => {
+  it('目录共 8 关，第一卷 8 关全部可玩且 BOSS 名照文档', () => {
     expect(LEVEL_DIRECTORY.map((l) => l.number)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     expect(LEVEL_DIRECTORY.map((l) => l.unlocked)).toEqual([
       true,
@@ -20,8 +20,8 @@ describe('1-2 铁背巨龟王关卡数据与 1-1~1-8 目录', () => {
       true,
       true,
       true,
-      false,
-      false,
+      true,
+      true,
     ]);
 
     expect(LEVEL_DIRECTORY[0].name).toBe('弹跳暴君 · 巨蛙王');

@@ -33,7 +33,7 @@ describe('1-5 / 1-6 关卡数据', () => {
       name: '破城重坦 · 裂地犀牛王',
       unlocked: true,
     });
-    expect(LEVEL_DIRECTORY.slice(6).every((l) => !l.unlocked)).toBe(true);
+    expect(LEVEL_DIRECTORY.every((l) => l.unlocked)).toBe(true);
   });
 
   it('1-5：46m、毒潭数据完整、恰好 3 次三选一', () => {

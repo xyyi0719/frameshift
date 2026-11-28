@@ -65,9 +65,13 @@ export interface BossMoveDef {
   poison?: { dpsRatio: number; ticks: number; maxStacks?: number };
   /** 落地生成持续伤害区域。 */
   createsHazard?: { radius: number; ticks: number; dpsRatio: number };
+  /** 多段/多落点（雷柱、三连炮）：count 次，每次间隔 intervalTicks。 */
+  multiHit?: { count: number; intervalTicks: number };
+  /** 第二段命中（如火箭头槌后的地面震波）。 */
+  secondaryHit?: { damageMul: number; hitTag: MoveHitTag; radius?: number };
 }
 
-export type BossPhase = 'idle' | 'telegraph' | 'active' | 'recovery';
+export type BossPhase = 'idle' | 'telegraph' | 'active' | 'recovery' | 'transform';
 
 export interface BossMoveState {
   moveId: string | null;
@@ -75,6 +79,8 @@ export interface BossMoveState {
   /** 当前相位已过的 tick。 */
   ticks: number;
   cooldown: Record<string, number>;
+  /** 已走完半血变身，之后按 phase 2 过滤招式。 */
+  transformed?: boolean;
 }
 
 export interface BossTickInput {
@@ -98,8 +104,15 @@ export interface BossTickInput {
 
 export interface BossTickOutput {
   state: BossMoveState;
-  event: { type: 'telegraph' | 'active' | 'recovery' | 'idle'; moveId?: string } | null;
+  event: {
+    type: 'telegraph' | 'active' | 'recovery' | 'idle' | 'transform';
+    moveId?: string;
+    /** 变身事件完成后的阶段（目前为 2）。 */
+    phase?: 1 | 2;
+  } | null;
   hit: { damage: number; tag: MoveHitTag; radius?: number } | null;
+  /** 半血变身期间无敌；伤害结算应直接忽略。 */
+  invincible: boolean;
   /** 当前是否处于升空盘旋（由 passive.airborneCycle + globalTick 驱动）。 */
   airborne: boolean;
   /** 本次升空还剩多少 tick；未升空为 0。 */
@@ -127,6 +140,12 @@ export interface BossPassiveDef {
   immuneKnockback?: boolean;
   /** 完全免疫减速。 */
   immuneSlow?: boolean;
+  /** 只免疫小击退（第一卷守门王被动机能）。 */
+  immuneSmallKnockback?: boolean;
+  /** 机械 BOSS 的周期自动攻击（特斯拉静电环等）。 */
+  autoAttack?: { intervalTicks: number; damageMul: number; hitTag: MoveHitTag };
+  /** 半血变身：前摇 tick 内无敌，结束后进入 phase 2。 */
+  transform?: { hpRatio: number; telegraphTicks: number };
 }
 
 export interface BossProfile {
@@ -514,6 +533,175 @@ export const RHINO_KING_PROFILE: BossProfile = {
   moves: RHINO_KING_MOVES,
 };
 
+/* ==========================================================================
+ * 1-7 高压疯魔 · 特斯拉机甲鸡
+ * ========================================================================== */
+
+export const TESLA_KING_PASSIVE: BossPassiveDef = {
+  id: 'tesla.overload_static',
+  name: { zh: '过载静电环', en: 'Overload Static Ring' },
+  desc: {
+    zh: '每 6.5s 自动劈出一道追踪小电弧（0.55× ATK，BOTH，可被举盾减伤）。',
+    en: 'Every 6.5s fires a tracking arc (0.55× ATK, BOTH, shield reduces it).',
+  },
+  autoAttack: { intervalTicks: secondsToTicks(6.5), damageMul: 0.55, hitTag: 'BOTH' },
+};
+
+export const TESLA_KING_MOVES: readonly BossMoveDef[] = [
+  {
+    id: 'tesla.saw',
+    name: { zh: '喷气电锯滑斩', en: 'Jet Saw Slide' },
+    // 文档未给前摇/后摇；取 0.35s / 0.7s 默认。
+    telegraphTicks: secondsToTicks(0.35),
+    activeTicks: 1,
+    recoveryTicks: secondsToTicks(0.7),
+    cooldownTicks: secondsToTicks(2.8),
+    damageMul: 1.1,
+    hitTag: 'GROUND',
+    tell: 'line',
+    phase: 'both',
+    weight: 3,
+    minRange: 0,
+    maxRange: 3.5,
+    travelDistance: 3.5,
+    ignoresDefRatio: 0.5,
+    melee: true,
+  },
+  {
+    id: 'tesla.rail',
+    name: { zh: '高压雷柱轰炸', en: 'High-Voltage Rail Barrage' },
+    telegraphTicks: secondsToTicks(0.9),
+    // 文档未给生效帧长；取 0.4s。
+    activeTicks: secondsToTicks(0.4),
+    recoveryTicks: secondsToTicks(1.4),
+    cooldownTicks: secondsToTicks(6.5),
+    damageMul: 1.3,
+    hitTag: 'BOTH',
+    tell: 'circle',
+    radius: 2.5,
+    phase: 'both',
+    weight: 2,
+    minRange: 0,
+    maxRange: 12,
+    multiHit: { count: 3, intervalTicks: secondsToTicks(0.4) },
+  },
+];
+
+export const TESLA_KING_PROFILE: BossProfile = {
+  id: 'boss-tesla-king',
+  name: { zh: '高压疯魔 · 特斯拉机甲鸡', en: 'Overload Madman · Tesla Mech Chicken' },
+  passive: TESLA_KING_PASSIVE,
+  moves: TESLA_KING_MOVES,
+};
+
+/* ==========================================================================
+ * 1-8 第一界域代行者 · 苍穹铁羽暴君鸡（两阶段守门王）
+ * ========================================================================== */
+
+export const OVERLORD_PASSIVE: BossPassiveDef = {
+  id: 'overlord.mech_feather_mix',
+  name: { zh: '机械羽翼混装', en: 'Mech-Feather Hybrid' },
+  desc: {
+    zh: '免受单一小击退打断；半血触发 1.2s 过载变身（无敌前摇）后进入二阶段。',
+    en: 'Ignores small knockback; at 50% HP enters a 1.2s invincible overload transform.',
+  },
+  immuneSmallKnockback: true,
+  transform: { hpRatio: 0.5, telegraphTicks: secondsToTicks(1.2) },
+};
+
+export const OVERLORD_PHASE1_MOVES: readonly BossMoveDef[] = [
+  {
+    id: 'overlord.cannon',
+    name: { zh: '迷你钢炮三连射', en: 'Mini Cannon Triple Shot' },
+    // 文档未给前摇/后摇；取 0.4s / 0.5s 默认。
+    telegraphTicks: secondsToTicks(0.4),
+    activeTicks: 1,
+    recoveryTicks: secondsToTicks(0.5),
+    cooldownTicks: secondsToTicks(3.0),
+    damageMul: 0.7,
+    hitTag: 'BOTH',
+    tell: 'line',
+    phase: 1,
+    weight: 3,
+    minRange: 2,
+    maxRange: 12,
+    multiHit: { count: 3, intervalTicks: secondsToTicks(0.3) },
+  },
+  {
+    id: 'overlord.orbital',
+    name: { zh: '轨道轰炸 + 降落散热', en: 'Orbital Bombardment' },
+    telegraphTicks: secondsToTicks(0.85),
+    // 文档未给伤害倍率；取 1.5× 的默认高爆弹。
+    activeTicks: 1,
+    recoveryTicks: secondsToTicks(1.5),
+    // 文档未给 CD；取 6.0s。
+    cooldownTicks: secondsToTicks(6.0),
+    damageMul: 1.5,
+    hitTag: 'BOTH',
+    tell: 'circle',
+    radius: 3.0,
+    phase: 1,
+    weight: 2,
+    minRange: 0,
+    maxRange: 16,
+    forcesLanding: true,
+  },
+];
+
+export const OVERLORD_PHASE2_MOVES: readonly BossMoveDef[] = [
+  {
+    id: 'overlord.saw',
+    name: { zh: '喷气锯斩连击', en: 'Jet Saw Combo' },
+    // 文档未给前摇/后摇；取 0.35s / 0.5s 默认。
+    telegraphTicks: secondsToTicks(0.35),
+    activeTicks: 1,
+    recoveryTicks: secondsToTicks(0.5),
+    cooldownTicks: secondsToTicks(2.1),
+    damageMul: 1.05,
+    hitTag: 'GROUND',
+    tell: 'line',
+    phase: 2,
+    weight: 3,
+    minRange: 0,
+    maxRange: 3.2,
+    melee: true,
+  },
+  {
+    id: 'overlord.rocket',
+    name: { zh: '苍穹火箭头槌', en: 'Sky Rocket Headbutt' },
+    telegraphTicks: secondsToTicks(0.85),
+    // 文档未给生效帧长；取 0.4s。
+    activeTicks: secondsToTicks(0.4),
+    recoveryTicks: secondsToTicks(1.5),
+    cooldownTicks: secondsToTicks(6.0),
+    damageMul: 1.75,
+    hitTag: 'BOTH',
+    tell: 'circle',
+    radius: 3.8,
+    phase: 2,
+    weight: 2,
+    minRange: 0,
+    maxRange: 16,
+    secondaryHit: { damageMul: 1.1, hitTag: 'GROUND', radius: 3.8 },
+    forcesLanding: true,
+  },
+];
+
+export const OVERLORD_MOVES: readonly BossMoveDef[] = [
+  ...OVERLORD_PHASE1_MOVES,
+  ...OVERLORD_PHASE2_MOVES,
+];
+
+export const OVERLORD_PROFILE: BossProfile = {
+  id: 'boss-overlord-chicken',
+  name: {
+    zh: '第一界域代行者 · 苍穹铁羽暴君鸡',
+    en: 'First Domain Envoy · Sky-Iron Overlord Chicken',
+  },
+  passive: OVERLORD_PASSIVE,
+  moves: OVERLORD_MOVES,
+};
+
 export const BOSS_PROFILES: readonly BossProfile[] = [
   FROG_KING_PROFILE,
   TURTLE_KING_PROFILE,
@@ -521,6 +709,8 @@ export const BOSS_PROFILES: readonly BossProfile[] = [
   EAGLE_KING_PROFILE,
   SCORPION_KING_PROFILE,
   RHINO_KING_PROFILE,
+  TESLA_KING_PROFILE,
+  OVERLORD_PROFILE,
 ];
 
 export const BOSS_PROFILE_BY_ID: Readonly<Record<string, BossProfile>> = BOSS_PROFILES.reduce(
@@ -548,7 +738,13 @@ function bool(value: unknown, fallback: boolean): boolean {
 }
 
 function isPhase(value: unknown): value is BossPhase {
-  return value === 'idle' || value === 'telegraph' || value === 'active' || value === 'recovery';
+  return (
+    value === 'idle' ||
+    value === 'telegraph' ||
+    value === 'active' ||
+    value === 'recovery' ||
+    value === 'transform'
+  );
 }
 
 function normalizeMove(value: unknown): BossMoveDef | null {
@@ -602,6 +798,33 @@ function normalizeMove(value: unknown): BossMoveDef | null {
   if (Number.isFinite(slowTicks)) move.slowTicks = slowTicks;
   if (m.forcesLanding === true) move.forcesLanding = true;
   if (m.melee === true) move.melee = true;
+  if (typeof m.multiHit === 'object' && m.multiHit !== null) {
+    const multi = m.multiHit as Record<string, unknown>;
+    const count = finite(multi.count, Number.NaN);
+    const intervalTicks = finite(multi.intervalTicks, Number.NaN);
+    if (Number.isFinite(count) && Number.isFinite(intervalTicks) && count >= 1) {
+      move.multiHit = {
+        count: Math.max(1, Math.round(count)),
+        intervalTicks: Math.max(0, Math.round(intervalTicks)),
+      };
+    }
+  }
+  if (typeof m.secondaryHit === 'object' && m.secondaryHit !== null) {
+    const second = m.secondaryHit as Record<string, unknown>;
+    const damageMul = finite(second.damageMul, Number.NaN);
+    const hitTag =
+      second.hitTag === 'GROUND' || second.hitTag === 'AIR' || second.hitTag === 'BOTH'
+        ? second.hitTag
+        : null;
+    const radius = finite(second.radius, Number.NaN);
+    if (Number.isFinite(damageMul) && hitTag) {
+      move.secondaryHit = {
+        damageMul,
+        hitTag,
+        ...(Number.isFinite(radius) ? { radius: Math.max(0, radius) } : {}),
+      };
+    }
+  }
   if (m.airborneOnly === true) move.airborneOnly = true;
   const chargeSpeed = finite(m.chargeSpeed, Number.NaN);
   if (Number.isFinite(chargeSpeed)) move.chargeSpeed = chargeSpeed;
@@ -788,11 +1011,53 @@ export function stepBossMove(
     }
   }
 
+  let transformed = s.transformed === true;
   const out = (
     nextState: BossMoveState,
     event: BossTickOutput['event'],
     hit: BossTickOutput['hit'],
-  ): BossTickOutput => ({ state: nextState, event, hit, airborne, airborneTicksLeft });
+  ): BossTickOutput => ({
+    state: { ...nextState, ...(transformed ? { transformed: true } : {}) },
+    event,
+    hit,
+    airborne,
+    airborneTicksLeft,
+    invincible: nextState.phase === 'transform',
+  });
+
+  // ---- 半血变身：无敌前摇 → phase 2；事件只发一次 ----
+  const transformCfg = passive?.transform;
+  const maxHp = Math.max(1, finite(inp.maxHp, 1));
+  const hpRatioNow = Math.min(1, Math.max(0, finite(inp.hp, maxHp) / maxHp));
+  const shouldStartTransform =
+    transformCfg !== undefined &&
+    !transformed &&
+    rawPhase !== 'transform' &&
+    bossPhase === 1 &&
+    hpRatioNow <= transformCfg.hpRatio;
+
+  if (rawPhase === 'transform' || shouldStartTransform) {
+    const duration = Math.max(0, Math.round(transformCfg?.telegraphTicks ?? 0));
+    if (rawPhase === 'transform') {
+      const nextTicks = ticks + 1;
+      if (nextTicks >= duration) {
+        transformed = true;
+        return out(idleState(), { type: 'idle' }, null);
+      }
+      return out(
+        { moveId: null, phase: 'transform', ticks: nextTicks, cooldown },
+        null,
+        null,
+      );
+    }
+    return out(
+      { moveId: null, phase: 'transform', ticks: 0, cooldown },
+      { type: 'transform', phase: 2 },
+      null,
+    );
+  }
+
+  const effectivePhase: 1 | 2 = transformed ? 2 : bossPhase;
 
   // 数据损坏 / 招式被移出集合：安全回到 idle。
   if (rawPhase !== 'idle' && !current) {
@@ -803,7 +1068,7 @@ export function stepBossMove(
   if (rawPhase === 'idle' || !current) {
     const candidates: WeightedPick[] = [];
     moves.forEach((move, index) => {
-      if (!phaseAllowed(move, bossPhase)) return;
+      if (!phaseAllowed(move, effectivePhase)) return;
       if ((cooldown[move.id] ?? 0) > 0) return;
       if (!inRange(move, distance)) return;
       if (!(move.weight > 0)) return;

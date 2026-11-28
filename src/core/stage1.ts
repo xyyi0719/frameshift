@@ -32,12 +32,20 @@ export type EnemyKind =
   | 'ostrich_mob'
   | 'elephant_mob'
   | 'deer_mob'
+  | 'springball_mob'
+  | 'shield_guard_mob'
+  | 'saw_roller_mob'
+  | 'guard_bio_mob'
+  | 'guard_mech_mob'
+  | 'elite_duo_mob'
   | 'boss_frog_king'
   | 'boss_turtle_king'
   | 'boss_croc_king'
   | 'boss_eagle_king'
   | 'boss_scorpion_king'
-  | 'boss_rhino_king';
+  | 'boss_rhino_king'
+  | 'boss_mech_chicken'
+  | 'boss_overlord_chicken';
 
 export interface LevelDirectoryItem {
   readonly number: number;
@@ -153,8 +161,8 @@ export const LEVEL_DIRECTORY: readonly LevelDirectoryItem[] = [
     id: 'stage-7',
     name: '高压疯魔 · 特斯拉机甲鸡',
     subtitle: '1-7 · 赛博机械飞升转折',
-    unlocked: false,
-    badge: '即将开放',
+    unlocked: true,
+    badge: '可玩',
     themeColor: '#3d7dff',
     enemiesPreview: ['暴走弹簧球', '铁盾守卫', 'BOSS 特斯拉机甲鸡'],
     dropsPreview: ['legs.spring', 'wings.jetpack', 'beak.chainsaw', 'crest.radar'],
@@ -164,8 +172,8 @@ export const LEVEL_DIRECTORY: readonly LevelDirectoryItem[] = [
     id: 'stage-8',
     name: '第一界域代行者 · 苍穹铁羽暴君鸡',
     subtitle: '1-8 · 第一卷守门王（两阶段）',
-    unlocked: false,
-    badge: '即将开放',
+    unlocked: true,
+    badge: '可玩',
     themeColor: '#7b2cff',
     enemiesPreview: ['制空炮台形态', '火箭头槌形态', 'BOSS 苍穹铁羽暴君鸡'],
     dropsPreview: ['beak.cannon', 'wings.jetpack', 'crest.radar', 'legs.spring'],

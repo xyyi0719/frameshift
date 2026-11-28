@@ -4,6 +4,8 @@ import {
   EAGLE_KING_PASSIVE,
   FROG_KING_MOVES,
   FROG_KING_PASSIVE,
+  OVERLORD_MOVES,
+  OVERLORD_PASSIVE,
   FROG_KING_PROFILE,
   TURTLE_KING_MOVES,
   TURTLE_KING_PASSIVE,
@@ -285,6 +287,67 @@ describe('bossMoves · 鹰王制空盘旋', () => {
     expect(grounded.airborne).toBe(false);
     expect(grounded.state.moveId).not.toBe('dive');
     expect(grounded.state.moveId).toBe('melee');
+  });
+});
+
+describe('bossMoves · 半血变身（1-8 守门王）', () => {
+  it('血量 ≤50% 触发 transform：无敌前摇 36 tick，事件明确', () => {
+    const before = stepBossMove(
+      IDLE,
+      input({ hp: 51, maxHp: 100, phase: 1, distance: 1 }),
+      OVERLORD_MOVES,
+      OVERLORD_PASSIVE,
+    );
+    expect(before.event?.type).not.toBe('transform');
+    expect(before.invincible).toBe(false);
+
+    const start = stepBossMove(
+      IDLE,
+      input({ hp: 50, maxHp: 100, phase: 1, distance: 1 }),
+      OVERLORD_MOVES,
+      OVERLORD_PASSIVE,
+    );
+    expect(start.event).toEqual({ type: 'transform', phase: 2 });
+    expect(start.state.phase).toBe('transform');
+    expect(start.invincible).toBe(true);
+    expect(start.state.transformed).not.toBe(true);
+
+    let out = start;
+    let guard = 0;
+    while (out.state.phase === 'transform' && guard < 100) {
+      expect(out.invincible).toBe(true);
+      out = stepBossMove(
+        out.state,
+        input({ hp: 49, maxHp: 100, phase: 1, distance: 1 }),
+        OVERLORD_MOVES,
+        OVERLORD_PASSIVE,
+      );
+      guard += 1;
+    }
+    expect(guard).toBe(36);
+    expect(out.state.phase).toBe('idle');
+    expect(out.state.transformed).toBe(true);
+    expect(out.invincible).toBe(false);
+
+    // 变身完成后按 phase 2 过滤招式；phase1 的三连炮（minRange2）不可选。
+    const after = stepBossMove(
+      out.state,
+      input({ hp: 49, maxHp: 100, phase: 1, distance: 1, rng: () => 0 }),
+      OVERLORD_MOVES,
+      OVERLORD_PASSIVE,
+    );
+    expect(after.event?.type).toBe('telegraph');
+    expect(after.state.moveId).toBe('overlord.saw');
+
+    // 同一血量不会再次变身。
+    const second = stepBossMove(
+      out.state,
+      input({ hp: 49, maxHp: 100, phase: 1, distance: 5 }),
+      OVERLORD_MOVES,
+      OVERLORD_PASSIVE,
+    );
+    expect(second.event?.type).not.toBe('transform');
+    expect(second.state.transformed).toBe(true);
   });
 });
 
