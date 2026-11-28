@@ -284,3 +284,210 @@ describe('autoPilot', () => {
     expect(exactly35.special).toBe(true);
   });
 });
+
+describe('autoPilot · 读 BOSS 前摇（threat）', () => {
+  it('threat ≤ 6 tick 且在地面：起跳', () => {
+    const input = autoPilot(
+      state({ threat: { kind: 'ground_wave', ticksUntilHit: 5 } }),
+    );
+    expect(input.jump).toBe(true);
+    expect(input.defend).toBe(false);
+    expect(input.right).toBe(false);
+    expect(actions(input)).toBe(1);
+  });
+
+  it('没有跳跃能力且 threat ≤ 12 tick：举盾', () => {
+    const input = autoPilot(
+      state({
+        canJump: false,
+        threat: { kind: 'charge', ticksUntilHit: 10, radius: 2 },
+      }),
+    );
+    expect(input.defend).toBe(true);
+    expect(input.jump).toBe(false);
+    expect(actions(input)).toBe(1);
+  });
+
+  it('威胁还远（> 12 tick）：不反应，继续推进', () => {
+    const input = autoPilot(
+      state({ threat: { kind: 'projectile', ticksUntilHit: 30 } }),
+    );
+    expect(input.jump).toBe(false);
+    expect(input.defend).toBe(false);
+    expect(input.right).toBe(true);
+    expect(actions(input)).toBe(0);
+  });
+
+  it('举盾冷却中：不动作；跳跃不受冷却影响', () => {
+    const shieldOnCd = autoPilot(
+      state({
+        canJump: false,
+        threat: { kind: 'ground_wave', ticksUntilHit: 5 },
+        cooldown: { attack: 0, special: 0, defend: 1 },
+      }),
+    );
+    expect(shieldOnCd.defend).toBe(false);
+    expect(actions(shieldOnCd)).toBe(0);
+
+    const jumpReady = autoPilot(
+      state({
+        threat: { kind: 'ground_wave', ticksUntilHit: 5 },
+        cooldown: { attack: 1, special: 1, defend: 1 },
+      }),
+    );
+    expect(jumpReady.jump).toBe(true);
+  });
+
+  it('不在跳跃状态（onGround=false）时不能靠 threat 起跳', () => {
+    const input = autoPilot(
+      state({
+        onGround: false,
+        threat: { kind: 'ground_wave', ticksUntilHit: 5 },
+      }),
+    );
+    expect(input.jump).toBe(false);
+    expect(input.defend).toBe(false);
+  });
+
+  it('阈值边界：跳跃 ≤6，举盾 ≤12；再远不反应', () => {
+    const jumpAt6 = autoPilot(
+      state({ threat: { kind: 'ground_wave', ticksUntilHit: 6 } }),
+    );
+    expect(jumpAt6.jump).toBe(true);
+
+    const noJumpAt7 = autoPilot(
+      state({ threat: { kind: 'ground_wave', ticksUntilHit: 7 } }),
+    );
+    expect(noJumpAt7.jump).toBe(false);
+    expect(noJumpAt7.defend).toBe(false);
+
+    const shieldAt12 = autoPilot(
+      state({ canJump: false, threat: { kind: 'ground_wave', ticksUntilHit: 12 } }),
+    );
+    expect(shieldAt12.defend).toBe(true);
+
+    const nothingAt13 = autoPilot(
+      state({ canJump: false, threat: { kind: 'ground_wave', ticksUntilHit: 13 } }),
+    );
+    expect(nothingAt13.defend).toBe(false);
+  });
+
+  it('threat 反应排在 defend 之后：telegraph 防御优先于跳', () => {
+    const input = autoPilot(
+      state({
+        enemies: [enemy({ x: 5, telegraph: true })],
+        threat: { kind: 'ground_wave', ticksUntilHit: 5 },
+      }),
+    );
+    expect(input.defend).toBe(true);
+    expect(input.jump).toBe(false);
+    expect(actions(input)).toBe(1);
+  });
+
+  it('威胁字段缺失 / 非法，不改变原有行为', () => {
+    const input = autoPilot(
+      state({
+        threat: { kind: 'nope', ticksUntilHit: 1 } as unknown as PilotState['threat'],
+      }),
+    );
+    expect(input.jump).toBe(false);
+    expect(input.defend).toBe(false);
+    expect(input.right).toBe(true);
+  });
+});
+
+describe('autoPilot · 持续伤害区与冲锋规避', () => {
+  it('毒潭内：朝最近出口移动（左右方向正确）', () => {
+    const toRight = autoPilot(
+      state({
+        x: 5.8,
+        goalX: 20,
+        hazards: [{ x: 5, radius: 2, dps: 4 }],
+      }),
+    );
+    expect(toRight.right).toBe(true);
+    expect(toRight.left).toBe(false);
+    expect(actions(toRight)).toBe(0);
+
+    const toLeft = autoPilot(
+      state({
+        x: 4.2,
+        goalX: 20,
+        hazards: [{ x: 5, radius: 2, dps: 4 }],
+      }),
+    );
+    expect(toLeft.left).toBe(true);
+    expect(toLeft.right).toBe(false);
+  });
+
+  it('毒潭外：不受影响，正常向右推进', () => {
+    const input = autoPilot(
+      state({
+        x: 10,
+        goalX: 20,
+        hazards: [{ x: 5, radius: 2, dps: 4 }],
+      }),
+    );
+    expect(input.right).toBe(true);
+    expect(input.left).toBe(false);
+  });
+
+  it('冲锋从正前方来（距离 ≤3、且来不及跳）：向空间大的一侧退', () => {
+    const input = autoPilot(
+      state({
+        x: 5,
+        goalX: 10,
+        enemies: [enemy({ x: 7 })],
+        threat: { kind: 'charge', ticksUntilHit: 10 },
+      }),
+    );
+    expect(input.left).toBe(true);
+    expect(input.right).toBe(false);
+    expect(input.jump).toBe(false);
+    expect(actions(input)).toBe(0);
+  });
+
+  it('冲锋可跳越：ticksUntilHit ≤6 且有跳跃能力 → 起跳', () => {
+    const input = autoPilot(
+      state({
+        x: 5,
+        goalX: 10,
+        enemies: [enemy({ x: 7 })],
+        threat: { kind: 'charge', ticksUntilHit: 5 },
+      }),
+    );
+    expect(input.jump).toBe(true);
+    expect(input.left).toBe(false);
+    expect(input.right).toBe(false);
+    expect(actions(input)).toBe(1);
+  });
+
+  it('同时有 threat 和毒潭：先按 threat 反应，不撤离', () => {
+    const input = autoPilot(
+      state({
+        x: 5.8,
+        goalX: 20,
+        hazards: [{ x: 5, radius: 2, dps: 4 }],
+        threat: { kind: 'ground_wave', ticksUntilHit: 5 },
+      }),
+    );
+    expect(input.jump).toBe(true);
+    expect(input.left).toBe(false);
+    expect(input.right).toBe(false);
+  });
+
+  it('无跳跃能力且冲锋预警较远：侧移而不是举盾', () => {
+    const input = autoPilot(
+      state({
+        x: 5,
+        goalX: 10,
+        canJump: false,
+        enemies: [enemy({ x: 7 })],
+        threat: { kind: 'charge', ticksUntilHit: 20 },
+      }),
+    );
+    expect(input.defend).toBe(false);
+    expect(input.left || input.right).toBe(true);
+    expect(actions(input)).toBe(0);
+  });
+});

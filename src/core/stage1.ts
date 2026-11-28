@@ -1,8 +1,8 @@
 /**
- * 关卡目录（1~6 关）与第 1 关「2.5D 横版推进」配置（纯数据 + 掉落逻辑）
+ * 关卡目录（1~8 关）与第 1 关「2.5D 横版推进」配置（纯数据 + 掉落逻辑）
  * ---------------------------------------------------------------
  * 对齐 P-031 ~ P-038：
- *   - 6 关目录结构（1 关已解锁可玩，2~6 关带动物预告的锁定态）；
+ *   - 8 关目录结构（1-1 / 1-2 可玩，1-3~1-8 带 BOSS 预告的锁定态）；
  *   - 第 1 关为 38m 立体横版推进关：
  *       起点教学区(0~10m) → 单细胞生物小怪(变形虫/草履虫) → 菜园小动物小怪(小刺猬/小青蛙)
  *       → 关底大怪 BOSS(巨型弹跳青蛙王，击败掉落 BOSS 技能/零件三选一) → 终点旗帜(36m)！
@@ -14,7 +14,15 @@ import { SYNERGIES } from './synergies';
 import { deriveStats } from './stats';
 import type { Creature, PartDef } from './types';
 
-export type EnemyKind = 'amoeba' | 'paramecium' | 'hedgehog_mob' | 'frog_mob' | 'boss_frog_king';
+export type EnemyKind =
+  | 'amoeba'
+  | 'paramecium'
+  | 'hedgehog_mob'
+  | 'frog_mob'
+  | 'turtle_mob'
+  | 'puffer_mob'
+  | 'boss_frog_king'
+  | 'boss_turtle_king';
 
 export interface LevelDirectoryItem {
   readonly number: number;
@@ -57,73 +65,95 @@ export interface RewardOption {
 export const STAGE1_LENGTH = 36;
 export const STAGE1_HURDLE_X = 6.2;
 
-/** 关卡目录：1 ~ 6 关（P-035） */
+/** 关卡目录：1 ~ 8 关（P-035；1-2 已补，1-3~1-8 锁定预告） */
 export const LEVEL_DIRECTORY: readonly LevelDirectoryItem[] = [
   {
     number: 1,
     id: 'stage-1',
-    name: '微光池畔 · 生命初遇',
-    subtitle: '第 1 关 · 教学与进化启蒙',
+    name: '弹跳暴君 · 巨蛙王',
+    subtitle: '1-1 · 教学收官 BOSS',
     unlocked: true,
-    badge: '新手教学 · 可玩',
+    badge: '教学关 · 可玩',
     themeColor: '#45c45e',
-    enemiesPreview: ['变形虫', '草履虫', '菜园小刺猬', 'BOSS 弹跳青蛙王'],
+    enemiesPreview: ['变形虫', '草履虫', '菜园小刺猬', 'BOSS 巨蛙王'],
     dropsPreview: ['legs.frog', 'body.caterpillar', 'body.hedgehog', 'beak.chameleon'],
   },
   {
     number: 2,
     id: 'stage-2',
-    name: '硬壳小丘',
-    subtitle: '第 2 关 · 护甲与反伤试炼',
-    unlocked: false,
-    badge: '即将开放',
+    name: '不动要塞 · 铁背巨龟王',
+    subtitle: '1-2 · 防御与反伤检验',
+    unlocked: true,
+    badge: '可玩',
     themeColor: '#2f8c52',
-    enemiesPreview: ['硬壳小乌龟', '鼓气河豚', 'BOSS 重甲刺猬龟'],
+    enemiesPreview: ['卷球刺猬群', '重壳陆龟', '鼓气河豚', 'BOSS 铁背巨龟王'],
     dropsPreview: ['body.turtle', 'body.puffer', 'wings.crab'],
   },
   {
     number: 3,
     id: 'stage-3',
-    name: '潮汐河滩',
-    subtitle: '第 3 关 · 钳击与巨颚',
+    name: '断颌霸主 · 沼泽巨鳄王',
+    subtitle: '1-3 · 爆发与控距检验',
     unlocked: false,
     badge: '即将开放',
     themeColor: '#e64a3e',
-    enemiesPreview: ['横行小蟹', '刀锋螳螂', 'BOSS 河滩鳄鱼王'],
+    enemiesPreview: ['膨胀小河豚', '横行钳蟹', 'BOSS 沼泽巨鳄王'],
     dropsPreview: ['wings.crab', 'wings.mantis', 'beak.croc'],
   },
   {
     number: 4,
     id: 'stage-4',
-    name: '风铃湿地',
-    subtitle: '第 4 关 · 立体对空战',
+    name: '苍穹裁决者 · 疾风鹰王',
+    subtitle: '1-4 · 立体空战转折',
     unlocked: false,
     badge: '即将开放',
     themeColor: '#5cd8f0',
-    enemiesPreview: ['水畔蜻蜓', '夜行蝙蝠', 'BOSS 天穹雨燕'],
+    enemiesPreview: ['疾风蜻蜓', '夜袭蝙蝠', 'BOSS 疾风鹰王'],
     dropsPreview: ['wings.dragonfly', 'wings.bat', 'body.swift'],
   },
   {
     number: 5,
     id: 'stage-5',
-    name: '幽暗毒沼',
-    subtitle: '第 5 关 · 施毒与缠绕',
+    name: '剧毒冥王 · 幽光巨蝎',
+    subtitle: '1-5 · 异常状态与走位检验',
     unlocked: false,
     badge: '即将开放',
     themeColor: '#8b3db8',
-    enemiesPreview: ['毒尾小蝎', '深海章鱼', 'BOSS 断尾毒蜥'],
+    enemiesPreview: ['潜伏变色龙', '断尾壁虎', 'BOSS 幽光巨蝎'],
     dropsPreview: ['tail.scorpion', 'legs.octopus', 'tail.gecko'],
   },
   {
     number: 6,
     id: 'stage-6',
-    name: '废铁工坊',
-    subtitle: '第 6 关 · 动物 × 机械融合',
+    name: '破城重坦 · 裂地犀牛王',
+    subtitle: '1-6 · 动量冲击与举盾检验',
     unlocked: false,
     badge: '即将开放',
     themeColor: '#ff7a24',
-    enemiesPreview: ['弹簧铁兵', '电锯发条鸡', 'BOSS 缝合机械霸王'],
+    enemiesPreview: ['疾驰鸵鸟', '重踏小象', 'BOSS 裂地犀牛王'],
+    dropsPreview: ['legs.spring', 'wings.jetpack', 'crest.rhino'],
+  },
+  {
+    number: 7,
+    id: 'stage-7',
+    name: '高压疯魔 · 特斯拉机甲鸡',
+    subtitle: '1-7 · 赛博机械飞升转折',
+    unlocked: false,
+    badge: '即将开放',
+    themeColor: '#3d7dff',
+    enemiesPreview: ['暴走弹簧球', '铁盾守卫', 'BOSS 特斯拉机甲鸡'],
     dropsPreview: ['legs.spring', 'wings.jetpack', 'beak.chainsaw', 'crest.radar'],
+  },
+  {
+    number: 8,
+    id: 'stage-8',
+    name: '第一界域代行者 · 苍穹铁羽暴君鸡',
+    subtitle: '1-8 · 第一卷守门王（两阶段）',
+    unlocked: false,
+    badge: '即将开放',
+    themeColor: '#7b2cff',
+    enemiesPreview: ['制空炮台形态', '火箭头槌形态', 'BOSS 苍穹铁羽暴君鸡'],
+    dropsPreview: ['beak.cannon', 'wings.jetpack', 'crest.radar', 'legs.spring'],
   },
 ];
 

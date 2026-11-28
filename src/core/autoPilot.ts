@@ -19,6 +19,24 @@ export interface PilotEnemy {
   telegraph?: boolean;
 }
 
+export type PilotThreatKind = 'ground_wave' | 'projectile' | 'charge';
+
+/** 持续伤害区域（毒潭 / 腐蚀地）。 */
+export interface PilotHazard {
+  x: number;
+  radius: number;
+  /** 每秒伤害（供 UI 展示；撤离判定只看位置）。 */
+  dps: number;
+}
+
+/** BOSS 前摇/弹道给 pilot 的预警。 */
+export interface PilotThreat {
+  kind: PilotThreatKind;
+  /** 距离命中还剩多少 tick（30Hz）；<=0 表示这一 tick 就命中。 */
+  ticksUntilHit: number;
+  radius?: number;
+}
+
 export interface PilotState {
   x: number;
   y: number;
@@ -34,6 +52,12 @@ export interface PilotState {
   /** 剩余冷却秒；<= 0 表示可用。 */
   cooldown: { attack: number; special: number; defend: number };
   tick: number;
+  /** 读 BOSS 前摇：可选，旧调用方不传也能工作。 */
+  threat?: PilotThreat;
+  /** 是否具备跳跃能力；可选，默认 true。无跳跃能力时对近身威胁举盾。 */
+  canJump?: boolean;
+  /** 持续伤害区域；可选，站在里面会优先撤离。 */
+  hazards?: readonly PilotHazard[];
 }
 
 export interface PilotInput {
@@ -63,6 +87,15 @@ export const DEFEND_HP_RATIO = 0.35;
 
 /** 身后多远的存活敌人会让 pilot 短暂左移。 */
 export const BEHIND_THREAT_RANGE = 2.0;
+
+/** 威胁预警 ≤ 该 tick 数且在地面 → 起跳（0.2s @30Hz）。 */
+export const THREAT_JUMP_TICKS = 6;
+
+/** 无跳跃能力时，威胁 ≤ 该 tick 数 → 举盾（0.4s @30Hz）。 */
+export const THREAT_SHIELD_TICKS = 12;
+
+/** 冲锋敌人进入该距离内时，除跳越外还要侧向让位。 */
+export const CHARGE_EVADE_RANGE = 3.0;
 
 /** PilotState 里 attackRange 缺失时的默认值。 */
 export const DEFAULT_ATTACK_RANGE = 1.2;
@@ -123,6 +156,32 @@ function readEnemy(value: unknown): PilotEnemy | null {
   return enemy;
 }
 
+function readThreat(value: unknown): PilotThreat | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const t = value as Record<string, unknown>;
+  if (t.kind !== 'ground_wave' && t.kind !== 'projectile' && t.kind !== 'charge') return null;
+  const ticksUntilHit = finiteNumber(t.ticksUntilHit, Number.NaN);
+  if (!Number.isFinite(ticksUntilHit)) return null;
+  const threat: PilotThreat = { kind: t.kind, ticksUntilHit };
+  const radius = finiteNumber(t.radius, Number.NaN);
+  if (Number.isFinite(radius)) threat.radius = radius;
+  return threat;
+}
+
+function readHazards(value: unknown): PilotHazard[] {
+  if (!Array.isArray(value)) return [];
+  const out: PilotHazard[] = [];
+  for (const entry of value) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const h = entry as Record<string, unknown>;
+    const x = finiteNumber(h.x, Number.NaN);
+    const radius = finiteNumber(h.radius, Number.NaN);
+    if (!Number.isFinite(x) || !Number.isFinite(radius) || radius <= 0) continue;
+    out.push({ x, radius, dps: Math.max(0, finiteNumber(h.dps, 0)) });
+  }
+  return out;
+}
+
 function readEnemies(value: unknown): PilotEnemy[] {
   if (!Array.isArray(value)) return [];
   const out: PilotEnemy[] = [];
@@ -169,6 +228,9 @@ export function autoPilot(state: PilotState): PilotInput {
   const cooldown = readCooldown(s.cooldown);
   const enemies = readEnemies(s.enemies);
   const hazard = readHazard(s.hazard);
+  const threat = readThreat(s.threat);
+  const canJumpAbility = boolValue(s.canJump, true);
+  const hazards = readHazards(s.hazards);
 
   const hpRatio = Math.min(1, Math.max(0, hp / maxHp));
 
@@ -211,13 +273,77 @@ export function autoPilot(state: PilotState): PilotInput {
 
   // ---- 冷却门禁 ----
   const canDefend = cooldown.defend <= 0 && defendWanted;
-  const canJump = hazardAhead || airborneTarget;
+  const threatTicks = threat ? threat.ticksUntilHit : Number.POSITIVE_INFINITY;
+  const threatJump =
+    threat !== null &&
+    threatTicks >= 0 &&
+    threatTicks <= THREAT_JUMP_TICKS + EPS &&
+    onGround &&
+    canJumpAbility;
+  const threatShield =
+    threat !== null &&
+    threatTicks >= 0 &&
+    threatTicks <= THREAT_SHIELD_TICKS + EPS &&
+    !canJumpAbility;
+
+  // 冲锋：正前方 ≤3.0 的敌人会触发侧向让位；能跳则优先跳过。
+  const chargerAhead = enemies.find(
+    (enemy) => enemy.x > x + EPS && enemy.x - x <= CHARGE_EVADE_RANGE + EPS,
+  );
+  const chargeSideStep =
+    threat !== null &&
+    threat.kind === 'charge' &&
+    threatTicks >= 0 &&
+    (chargerAhead !== undefined || enemies.length === 0);
+
+  // 毒潭/腐蚀地：找“最近出口”的方向（左右哪边更近就迈哪边）。
+  let poisonEscape: 'left' | 'right' | null = null;
+  let poisonExitDistance = Number.POSITIVE_INFINITY;
+  for (const zone of hazards) {
+    if (Math.abs(x - zone.x) > zone.radius + EPS) continue;
+    const leftExit = x - (zone.x - zone.radius);
+    const rightExit = zone.x + zone.radius - x;
+    if (leftExit < poisonExitDistance) {
+      poisonExitDistance = leftExit;
+      poisonEscape = 'left';
+    }
+    if (rightExit < poisonExitDistance) {
+      poisonExitDistance = rightExit;
+      poisonEscape = 'right';
+    }
+  }
+
+  const canJump = canJumpAbility && (hazardAhead || airborneTarget);
   const canSpecial = cooldown.special <= 0 && (specialInRange || specialLowHp);
   const canAttack = cooldown.attack <= 0 && attackWanted;
 
-  // ---- 主动作优先级：defend > jump > special > attack ----
+  // ---- 主动作优先级：defend > 读前摇反应 > jump > special > attack ----
   if (canDefend) {
     input.defend = true;
+    return input;
+  }
+  if (threatJump) {
+    // 贴身威胁：起跳躲地面波/冲撞。
+    input.jump = true;
+    return input;
+  }
+  if (threatShield && cooldown.defend <= 0) {
+    // 没有跳跃能力：提前举盾。
+    input.defend = true;
+    return input;
+  }
+  if (chargeSideStep) {
+    // 侧后方让位：用场地余量判断左右；正前方的冲锋会占掉它那一侧的空间。
+    let leftRoom = Math.max(0, x);
+    let rightRoom = Number.isFinite(goalX) ? Math.max(0, goalX - x) : Number.POSITIVE_INFINITY;
+    if (chargerAhead) {
+      rightRoom = Math.min(rightRoom, Math.max(0, chargerAhead.x - x));
+    }
+    if (rightRoom > leftRoom + EPS) {
+      input.right = true;
+    } else {
+      input.left = true;
+    }
     return input;
   }
   if (canJump) {
@@ -226,6 +352,16 @@ export function autoPilot(state: PilotState): PilotInput {
     input.right = hazardAhead;
     return input;
   }
+  // ---- 持续伤害区撤离：优先级高于普通推进（低于 defend/jump/threat）----
+  if (poisonEscape === 'left') {
+    input.left = true;
+    return input;
+  }
+  if (poisonEscape === 'right') {
+    input.right = true;
+    return input;
+  }
+
   if (canSpecial) {
     input.special = true;
     return input;
