@@ -21,8 +21,10 @@ export * from './stage5';
 export * from './economy';
 export * from './save';
 export * from './codex';
+export * from './expedition';
 export * from './stars';
 export * from './loot';
 export * from './stage3';
 
 export { PART_DEFS, PART_BY_ID, PARTS_BY_SLOT } from '../data/parts';
+export * from '../data/presets';

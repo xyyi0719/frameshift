@@ -7,11 +7,12 @@
 
 import type { ClearedLevelRecord, CodexSave, Conveniences, EconomySave } from './economy';
 import { defaultCodex, defaultConveniences } from './economy';
+import type { ExpeditionState } from './expedition';
 
 /** 与 UI 现有 localStorage 键保持一致。 */
 export const SAVE_STORAGE_KEY = 'build-a-chick.economy.v1';
 /** 当前存档结构版本；缺失时按 0 迁移。 */
-export const SAVE_SCHEMA_VERSION = 2;
+export const SAVE_SCHEMA_VERSION = 3;
 
 export interface SaveStorage {
   getItem(key: string): string | null;
@@ -27,6 +28,8 @@ export interface SaveData extends EconomySave {
   readonly codexMilestonesClaimed: readonly string[];
   readonly starChestsClaimed: readonly string[];
   readonly conveniences: Conveniences;
+  readonly unlockedParts: readonly string[];
+  readonly expedition: ExpeditionState | null;
 }
 
 function finiteInt(value: unknown, fallback = 0): number {
@@ -69,6 +72,20 @@ function normalizeCodex(value: unknown): CodexSave {
   return { seen, defeated };
 }
 
+function normalizeUnlockedParts(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((v): v is string => typeof v === 'string'))];
+}
+
+function normalizeExpedition(value: unknown): ExpeditionState | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const e = value as Record<string, unknown>;
+  if (e.v !== 1 || typeof e.active !== 'boolean') return null;
+  if (typeof e.stageNumber !== 'number' || !Number.isFinite(e.stageNumber)) return null;
+  if (typeof e.creature !== 'object' || e.creature === null) return null;
+  return value as ExpeditionState;
+}
+
 function normalizeConveniences(value: unknown): Conveniences {
   const fallback = defaultConveniences();
   if (typeof value !== 'object' || value === null) return fallback;
@@ -103,18 +120,27 @@ export function migrateSave(raw: unknown): SaveData {
     codexMilestonesClaimed: normalizeClaims(obj.codexMilestonesClaimed),
     starChestsClaimed: normalizeClaims(obj.starChestsClaimed),
     conveniences: normalizeConveniences(obj.conveniences),
+    unlockedParts: normalizeUnlockedParts(obj.unlockedParts),
+    expedition: normalizeExpedition(obj.expedition),
   };
 }
 
 function defaultEconomyFields(): Pick<
   SaveData,
-  'codex' | 'codexMilestonesClaimed' | 'starChestsClaimed' | 'conveniences'
+  | 'codex'
+  | 'codexMilestonesClaimed'
+  | 'starChestsClaimed'
+  | 'conveniences'
+  | 'unlockedParts'
+  | 'expedition'
 > {
   return {
     codex: defaultCodex(),
     codexMilestonesClaimed: [],
     starChestsClaimed: [],
     conveniences: defaultConveniences(),
+    unlockedParts: [],
+    expedition: null,
   };
 }
 
@@ -140,6 +166,8 @@ export function writeSave(storage: SaveStorage, save: EconomySave): void {
       codexMilestonesClaimed: normalizeClaims(save.codexMilestonesClaimed),
       starChestsClaimed: normalizeClaims(save.starChestsClaimed),
       conveniences: normalizeConveniences(save.conveniences),
+      unlockedParts: normalizeUnlockedParts(save.unlockedParts),
+      expedition: normalizeExpedition(save.expedition),
     };
     storage.setItem(SAVE_STORAGE_KEY, JSON.stringify(data));
   } catch {

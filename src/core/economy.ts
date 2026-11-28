@@ -129,6 +129,10 @@ export interface EconomySave {
   readonly codexMilestonesClaimed?: readonly string[];
   readonly starChestsClaimed?: readonly string[];
   readonly conveniences?: Conveniences;
+  /** 首通永久解锁入随机池的零件 id。 */
+  readonly unlockedParts?: readonly string[];
+  /** 远征断点；null/缺省 = 没有进行中的远征。 */
+  readonly expedition?: import('./expedition').ExpeditionState | null;
 }
 
 export function defaultCodex(): CodexSave {
@@ -139,7 +143,19 @@ export function defaultConveniences(): Conveniences {
   return { rerollLevel: 0, startingPick: false, snapshotSlots: 3 };
 }
 
-export function defaultEconomySave(): Required<Pick<EconomySave, 'source' | 'clearedLevels' | 'codex' | 'codexMilestonesClaimed' | 'starChestsClaimed' | 'conveniences'>> {
+export function defaultEconomySave(): Required<
+  Pick<
+    EconomySave,
+    | 'source'
+    | 'clearedLevels'
+    | 'codex'
+    | 'codexMilestonesClaimed'
+    | 'starChestsClaimed'
+    | 'conveniences'
+    | 'unlockedParts'
+    | 'expedition'
+  >
+> {
   return {
     source: 0,
     clearedLevels: {},
@@ -147,8 +163,12 @@ export function defaultEconomySave(): Required<Pick<EconomySave, 'source' | 'cle
     codexMilestonesClaimed: [],
     starChestsClaimed: [],
     conveniences: defaultConveniences(),
+    unlockedParts: [],
+    expedition: null,
   };
 }
+
+export type EntryMode = 'expedition' | 'practice';
 
 export interface StageRunResult {
   readonly cleared: boolean;
@@ -213,6 +233,7 @@ export function settleStage(
   levelId: string,
   result: StageRunResult,
   save: EconomySave = {},
+  entry: EntryMode = 'expedition',
 ): SettleOutcome {
   const previous = save.clearedLevels?.[levelId];
   const previouslyCleared =
@@ -236,10 +257,17 @@ export function settleStage(
   }
 
   const stars = clampStars(result.stars);
-  const firstClear = result.firstClear ?? !previouslyCleared;
+  // 练习入口（入口 B）暂定：只给重复通关源质 + 提纯，补星级/图鉴，不给首通、不解锁下一关。
+  // 该口径为对 07 §2.1 的解读，待用户确认。
+  const practice = entry === 'practice';
+  const firstClear = practice ? false : result.firstClear ?? !previouslyCleared;
   const banked = Math.max(0, Math.round(result.bankedSource ?? 0));
   const firstClearSource = firstClear ? (STAGE_FIRST_CLEAR_SOURCE[levelId] ?? 0) : 0;
-  const repeatSource = firstClear ? 0 : repeatClearSource(levelId, stars);
+  const repeatSource = practice
+    ? repeatClearSource(levelId, stars)
+    : firstClear
+      ? 0
+      : repeatClearSource(levelId, stars);
   const sourceDelta = firstClearSource + repeatSource + banked;
 
   const nextRecords: Record<string, ClearedLevelRecord> = { ...(save.clearedLevels ?? {}) };

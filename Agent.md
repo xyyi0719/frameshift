@@ -231,6 +231,15 @@ B 汇报的手动通关 `72 HP` 使用的是全件试装满配 build，新玩家
 6. 文档未给的数值（两关 BOSS 的 HP/ATK/SPD、若干前摇/后摇、甩尾半径、小怪数值）为显式默认，**待平衡确认**。
 7. `09` 里的旧首通源质表与 `P-061` 口径（首通 20 等）不一致，本轮按 P-061 实现。
 
+**实现交付（2026-11-28 18:05 UTC，远征状态机 + 断点存档 v3）**：
+
+- 新增 `src/core/expedition.ts`：`startExpedition / beginStage / completeStage / dieInStage / interruptDuringStage / abandonExpedition / checkpoint / lootSeedFor / practiceSeed / practiceLootSeed`；一命、整局 1 次关中退出重开、三选一确定性种子、第 8 关完成结束远征。
+- 新增 `src/data/presets.ts`：`12` §4 的 12 套官方种子转成练习体验装，`practiceBuildFor(stageNumber, variant)` 按初级/进阶/巅峰池轮换。
+- `economy.ts` 支持 `settleStage(..., entry)`：远征正常首通/重复/星箱；练习只给重复通关源质、不解锁。
+- 新增 `unlockedPartsForStage / applyUnlocks / basicPartsUnlocked`，首通解锁池取「该关全部敌人 dropPool ∪ STAGE*_BOSS_DROPS」；存档 `schemaVersion=3`，新增 `unlockedParts` 与 `expedition` 断点。
+- **三处暂定 / 我方解读（待用户确认）**：① 练习入口按 07 §2.1 解读为「只给重复通关源质、不给首通/解锁」，注释已标；② 远征第 1 关前无通关记录时，`basicPartsUnlocked` 暂回退到全部 `tier===1`，否则开局自选无件可选；③ 把 `12` 官方种子复用作练习「标准体验装」，按关档取池并 `variant` 轮换，属我方解读。
+- 门禁：`npm test` 137/137、`npx tsc --noEmit`、`npm run build` 全绿。
+
 **实现交付（2026-11-28 17:20 UTC，局外收集闭环 + 09 源质对齐）**：
 
 - 源质数值由占位值（首通 20 / 重刷 5 / 三星 10、便利 10/30/15）对齐到 `09` §7 账本：首通 `1-1~1-8 = 60/70/80/100/110/120/140/200`；重复通关按初/进阶/巅峰档 `12~18 / 22~28 / 35~45`，区间取值暂定按星级（1★下限、2★中值、3★上限），待用户确认；星箱 `8/16/24★ = 120/180/300`；便利 `重随150→300、自选400、快照槽100/150/200`。

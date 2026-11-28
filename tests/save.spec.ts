@@ -27,13 +27,15 @@ function defaultSave(): SaveData {
     codexMilestonesClaimed: [],
     starChestsClaimed: [],
     conveniences: defaultConveniences(),
+    unlockedParts: [],
+    expedition: null,
   };
 }
 
-describe('save（schema v2）', () => {
+describe('save（schema v3）', () => {
   it('键名沿用 UI 现有 key；schemaVersion=2；写读往返', () => {
     expect(SAVE_STORAGE_KEY).toBe('build-a-chick.economy.v1');
-    expect(SAVE_SCHEMA_VERSION).toBe(2);
+    expect(SAVE_SCHEMA_VERSION).toBe(3);
 
     const storage = new MemoryStorage();
     expect(loadSave(storage)).toEqual(defaultSave());
@@ -47,7 +49,7 @@ describe('save（schema v2）', () => {
       conveniences: { rerollLevel: 2, startingPick: true, snapshotSlots: 5 },
     });
     const parsed = JSON.parse(storage.raw().get(SAVE_STORAGE_KEY) as string) as SaveData;
-    expect(parsed.schemaVersion).toBe(2);
+    expect(parsed.schemaVersion).toBe(3);
 
     const loaded = loadSave(storage);
     expect(loaded.source).toBe(42);
@@ -64,13 +66,41 @@ describe('save（schema v2）', () => {
       JSON.stringify({ schemaVersion: 1, source: 15, clearedLevels: { 'stage-1': { stars: 2, cleared: true } } }),
     );
     const loaded = loadSave(storage);
-    expect(loaded.schemaVersion).toBe(2);
+    expect(loaded.schemaVersion).toBe(3);
     expect(loaded.source).toBe(15);
     expect(loaded.clearedLevels['stage-1'].stars).toBe(2);
     expect(loaded.codex).toEqual({ seen: [], defeated: {} });
     expect(loaded.codexMilestonesClaimed).toEqual([]);
     expect(loaded.starChestsClaimed).toEqual([]);
     expect(loaded.conveniences).toEqual({ rerollLevel: 0, startingPick: false, snapshotSlots: 3 });
+    expect(loaded.unlockedParts).toEqual([]);
+    expect(loaded.expedition).toBeNull();
+  });
+
+  it('v2 档迁移：保留 codex / 便利 / 星箱，补 unlockedParts 与 expedition', () => {
+    const storage = new MemoryStorage();
+    storage.setItem(
+      SAVE_STORAGE_KEY,
+      JSON.stringify({
+        schemaVersion: 2,
+        source: 30,
+        clearedLevels: { 'stage-2': { stars: 3, cleared: true } },
+        codex: { seen: ['amoeba'], defeated: { amoeba: 4 } },
+        codexMilestonesClaimed: ['5'],
+        starChestsClaimed: [],
+        conveniences: { rerollLevel: 1, startingPick: true, snapshotSlots: 4 },
+      }),
+    );
+    const loaded = loadSave(storage);
+    expect(loaded.schemaVersion).toBe(3);
+    expect(loaded.source).toBe(30);
+    expect(loaded.clearedLevels['stage-2'].stars).toBe(3);
+    expect(loaded.codex.seen).toEqual(['amoeba']);
+    expect(loaded.codex.defeated.amoeba).toBe(4);
+    expect(loaded.codexMilestonesClaimed).toEqual(['5']);
+    expect(loaded.conveniences).toEqual({ rerollLevel: 1, startingPick: true, snapshotSlots: 4 });
+    expect(loaded.unlockedParts).toEqual([]);
+    expect(loaded.expedition).toBeNull();
   });
 
   it('损坏 JSON / 非法字段回落安全值', () => {
@@ -98,6 +128,8 @@ describe('save（schema v2）', () => {
       startingPick: true,
       snapshotSlots: 6,
     });
+    expect(migrated.unlockedParts).toEqual([]);
+    expect(migrated.expedition).toBeNull();
   });
 
   it('storage 抛异常时不崩；removeSave 生效', () => {

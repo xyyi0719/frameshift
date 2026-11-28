@@ -398,3 +398,10 @@ export function rollThreeRewards(
       };
     });
 }
+
+/** 1-1 BOSS 首通/专属掉落池（与 07 §4 的 1-1 首通永久解锁对齐）。 */
+export const STAGE1_BOSS_DROPS: readonly string[] = [
+  'legs.frog',
+  'body.hedgehog',
+  'tail.peacock',
+];
