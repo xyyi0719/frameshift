@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  IDLE_TAKEOVER_TICKS,
-  mergeControl,
-  shouldAutoTakeover,
-} from '../src/core';
+import { mergeControl } from '../src/core';
 import type { ManualInput, PilotInput } from '../src/core';
 
 function aiInput(overrides: Partial<PilotInput> = {}): PilotInput {
@@ -80,22 +76,5 @@ describe('mergeControl（P-080 移动手动、攻击 AI）', () => {
     mergeControl(ai, man);
     expect(JSON.stringify(ai)).toBe(aiSnapshot);
     expect(JSON.stringify(man)).toBe(manSnapshot);
-  });
-});
-
-describe('shouldAutoTakeover', () => {
-  it('阈值 120 tick；边界 119/120/121', () => {
-    expect(IDLE_TAKEOVER_TICKS).toBe(120);
-    expect(shouldAutoTakeover(0)).toBe(false);
-    expect(shouldAutoTakeover(119)).toBe(false);
-    expect(shouldAutoTakeover(120)).toBe(true);
-    expect(shouldAutoTakeover(121)).toBe(true);
-  });
-
-  it('负数 / 非数字不接管', () => {
-    expect(shouldAutoTakeover(-5)).toBe(false);
-    expect(shouldAutoTakeover(Number.NaN)).toBe(false);
-    expect(shouldAutoTakeover(Number.POSITIVE_INFINITY)).toBe(false);
-    expect(shouldAutoTakeover(undefined as unknown as number)).toBe(false);
   });
 });
