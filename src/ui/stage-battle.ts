@@ -12,8 +12,6 @@ import * as THREE from 'three';
 import {
   autoPilot,
   rateStars,
-  IDLE_TAKEOVER_TICKS,
-  shouldAutoTakeover,
   stepBossMove,
   type BossMoveDef,
   type BossMoveState,
@@ -206,7 +204,6 @@ export class StageBattleArena {
   private readonly manualControl = new ManualControl();
   private control: ControlSource = this.autoControl;
   private controlMode: 'auto' | 'manual' = DEFAULT_CONTROL_MODE;
-  private idleTicks = 0;
   private manualInput: ManualInput = { left: false, right: false, jump: false };
   private injectedManual: ManualInput | null = null;
   private readonly heldKeys = new Set<string>();
@@ -521,7 +518,6 @@ export class StageBattleArena {
     this.poisonTickTimer = 0;
     this.speed = 1;
     this.controlMode = DEFAULT_CONTROL_MODE;
-    this.idleTicks = 0;
     this.manualInput = { left: false, right: false, jump: false };
     this.injectedManual = null;
     this.heldKeys.clear();
@@ -733,9 +729,7 @@ export class StageBattleArena {
           ? '已暂停'
           : this.controlMode === 'auto'
             ? '全自动推进中'
-            : shouldAutoTakeover(this.idleTicks)
-              ? 'AI 接管中'
-              : '手动操控中';
+            : '手动操控中';
     }
     this.autoStatus.classList.toggle('paused', this.paused);
     for (const b of this.speedButtons) {
@@ -870,7 +864,7 @@ export class StageBattleArena {
   }
 
   private isAiDriving(): boolean {
-    return this.controlMode === 'auto' || shouldAutoTakeover(this.idleTicks);
+    return this.controlMode === 'auto';
   }
 
   private platformSupportAt(x: number, fromY: number): number {
@@ -1395,9 +1389,8 @@ export class StageBattleArena {
 
     // ---- 0. 持续伤害地形 + 手动/自动输入 ----
     this.updateHazards(dt);
-    this.updateManualState();
     const context = this.buildPilotState();
-    if (this.controlMode === 'manual' && !shouldAutoTakeover(this.idleTicks)) {
+    if (this.controlMode === 'manual') {
       this.manualControl.setInput(this.manualInput);
       this.control = this.manualControl;
     } else {
@@ -2024,7 +2017,7 @@ export class StageBattleArena {
   }
 
   /* ==========================================================================
-   * 输入：默认手动移动/跳跃；4s 无输入 AI 接管；攻击/技能/举盾始终 AI
+   * 输入：默认手动移动/跳跃；攻击/技能/举盾始终 AI
    * ========================================================================== */
   setControlSource(source: ControlSource): void {
     this.control = source;
@@ -2032,7 +2025,6 @@ export class StageBattleArena {
 
   setControlMode(mode: 'auto' | 'manual'): void {
     this.controlMode = mode;
-    this.idleTicks = 0;
     if (mode === 'auto') this.manualControl.setInput(null);
     this.updateControlHud();
   }
@@ -2052,14 +2044,7 @@ export class StageBattleArena {
     this.controlModeEl.textContent = this.controlMode === 'manual' ? '手动' : '全自动';
     this.touchControls.hidden = this.controlMode !== 'manual';
     const label = this.autoStatus.querySelector('.auto-state-label');
-    if (label) {
-      label.textContent =
-        this.controlMode === 'auto'
-          ? '全自动推进中'
-          : shouldAutoTakeover(this.idleTicks)
-            ? 'AI 接管中'
-            : '手动操控中';
-    }
+    if (label) label.textContent = this.controlMode === 'auto' ? '全自动推进中' : '手动操控中';
   }
 
   private refreshManualInput(): void {
@@ -2073,23 +2058,6 @@ export class StageBattleArena {
       right: keyRight || this.joystickDir > 0 || inject?.right === true,
       jump: keyJump || this.pointerJump || inject?.jump === true,
     };
-    if (this.manualInput.left || this.manualInput.right || this.manualInput.jump) {
-      this.idleTicks = 0;
-      if (this.controlMode === 'manual') this.updateControlHud();
-    }
-  }
-
-  private updateManualState(): void {
-    if (this.controlMode === 'auto') {
-      this.idleTicks = 0;
-      return;
-    }
-    const active = this.manualInput.left || this.manualInput.right || this.manualInput.jump;
-    const before = shouldAutoTakeover(this.idleTicks);
-    if (active) this.idleTicks = 0;
-    else this.idleTicks += 0.5;
-    const after = shouldAutoTakeover(this.idleTicks);
-    if (before !== after) this.updateControlHud();
   }
 
   private setupVirtualControls(joystick: HTMLElement, jumpPad: HTMLButtonElement): void {

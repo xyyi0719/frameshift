@@ -2,7 +2,7 @@
  * 操作输入接缝 + 手动 / 自动控制（B 负责，P-080）
  * ---------------------------------------------------------------
  * 关卡只依赖 ControlSource.sample(PilotState) → PilotInput。
- * 默认模式见 DEFAULT_CONTROL_MODE（待用户最终确认）。
+ * 默认模式见 DEFAULT_CONTROL_MODE（用户 2026-11-29 已确认：手动）。
  * 手动只接管 left/right/jump；攻击、爆发、举盾永远来自 autoPilot。
  */
 
