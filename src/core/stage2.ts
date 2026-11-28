@@ -27,7 +27,9 @@ export const STAGE2_ENCOUNTERS: readonly StageEncounter[] = [
     def: 3,
     spd: 64,
     aiStyle: 'roller',
-    triggersLoot: false,
+    triggersLoot: true,
+    lootTitle: '击退卷球刺猬群！获得一件进化零件',
+    dropPool: ['body.hedgehog', 'body.turtle', 'body.puffer', 'legs.frog', 'wings.crab'],
   },
   {
     id: 'mob-heavy-turtle-1',

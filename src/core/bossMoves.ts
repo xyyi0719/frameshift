@@ -43,6 +43,14 @@ export interface BossMoveDef {
   knockback?: number;
   /** 该招式后摇期间自身 DEF 临时归 0（铁背巨龟王翻肚皮）。 */
   selfDefZeroInRecovery?: boolean;
+  /** 位移距离（米），用于冲锋/翻滚/俯冲。 */
+  travelDistance?: number;
+  /** 命中后的减速比例（0~1）。 */
+  slowRatio?: number;
+  /** 减速持续 tick。 */
+  slowTicks?: number;
+  /** 招式结束时强制落回地面（对空 BOSS 的防软锁窗口）。 */
+  forcesLanding?: boolean;
 }
 
 export type BossPhase = 'idle' | 'telegraph' | 'active' | 'recovery';
@@ -89,6 +97,10 @@ export interface BossPassiveDef {
   knockbackResist?: number;
   /** 缩壳期间反弹近战伤害比例（铁背巨龟王 0.25）。 */
   reflectMeleeRatio?: number;
+  /** 半血/残血狂暴：低于 hpRatio 时攻速/攻击提升。 */
+  enrage?: { hpRatio: number; spdMul: number; atkMul: number };
+  /** 制空循环：每隔 intervalTicks 升空 height 米，持续 durationTicks。 */
+  airborneCycle?: { intervalTicks: number; height: number; durationTicks: number };
 }
 
 export interface BossProfile {
@@ -221,7 +233,136 @@ export const TURTLE_KING_PROFILE: BossProfile = {
   moves: TURTLE_KING_MOVES,
 };
 
-export const BOSS_PROFILES: readonly BossProfile[] = [FROG_KING_PROFILE, TURTLE_KING_PROFILE];
+/* ==========================================================================
+ * 1-3 断颌霸主 · 沼泽巨鳄王
+ * ========================================================================== */
+
+export const CROC_KING_PASSIVE: BossPassiveDef = {
+  id: 'croc.blood_low_roar',
+  name: { zh: '嗜血低吼', en: 'Bloodlust Roar' },
+  desc: {
+    zh: '血量低于 40% 时，移速与攻击速度提升 15%。',
+    en: 'Below 40% HP, movement and attack speed rise by 15%.',
+  },
+  enrage: { hpRatio: 0.4, spdMul: 1.15, atkMul: 1.15 },
+};
+
+export const CROC_KING_MOVES: readonly BossMoveDef[] = [
+  {
+    id: 'croc.tail',
+    name: { zh: '沼泽甩尾', en: 'Swamp Tail Sweep' },
+    // 文档只给“贴身转身横扫”，未给前摇；取 0.35s 的转身动作。
+    telegraphTicks: secondsToTicks(0.35),
+    activeTicks: 1,
+    // 文档未给后摇；取 0.7s。
+    recoveryTicks: secondsToTicks(0.7),
+    cooldownTicks: secondsToTicks(2.5),
+    damageMul: 1.0,
+    hitTag: 'GROUND',
+    tell: 'circle',
+    radius: 2.2,
+    phase: 'both',
+    weight: 3,
+    minRange: 0,
+    maxRange: 2.2,
+    knockback: 2.2,
+  },
+  {
+    id: 'croc.deathroll',
+    name: { zh: '死亡翻滚突袭', en: 'Death Roll' },
+    telegraphTicks: secondsToTicks(0.8),
+    // 文档未给生效帧长；取 0.4s 的突进咬合。
+    activeTicks: secondsToTicks(0.4),
+    recoveryTicks: secondsToTicks(1.2),
+    cooldownTicks: secondsToTicks(5.5),
+    damageMul: 1.65,
+    hitTag: 'GROUND',
+    tell: 'line',
+    phase: 'both',
+    weight: 2,
+    minRange: 0,
+    maxRange: 5.0,
+    travelDistance: 4.5,
+    slowRatio: 0.3,
+    slowTicks: secondsToTicks(2.0),
+  },
+];
+
+export const CROC_KING_PROFILE: BossProfile = {
+  id: 'boss-croc-king',
+  name: { zh: '断颌霸主 · 沼泽巨鳄王', en: 'Jawbreaker · Swamp Croc King' },
+  passive: CROC_KING_PASSIVE,
+  moves: CROC_KING_MOVES,
+};
+
+/* ==========================================================================
+ * 1-4 苍穹裁决者 · 疾风鹰王
+ * ========================================================================== */
+
+export const EAGLE_KING_PASSIVE: BossPassiveDef = {
+  id: 'eagle.sky_patrol',
+  name: { zh: '制空盘旋', en: 'Sky Patrol' },
+  desc: {
+    zh: '每 6.0s 升空至 y=2.3m 盘旋 3.5s；仅对空攻击或空中跳砍可命中。',
+    en: 'Every 6s climbs to y=2.3 and circles for 3.5s; only anti-air hits land.',
+  },
+  airborneCycle: {
+    intervalTicks: secondsToTicks(6.0),
+    height: 2.3,
+    durationTicks: secondsToTicks(3.5),
+  },
+};
+
+export const EAGLE_KING_MOVES: readonly BossMoveDef[] = [
+  {
+    id: 'eagle.feather',
+    name: { zh: '高空羽刃', en: 'Sky Feathers' },
+    // 文档未给常态招前摇；取 0.3s 的展翼动作。
+    telegraphTicks: secondsToTicks(0.3),
+    activeTicks: 1,
+    // 文档未给后摇；取 0.4s。
+    recoveryTicks: secondsToTicks(0.4),
+    cooldownTicks: secondsToTicks(2.2),
+    damageMul: 0.65,
+    hitTag: 'BOTH',
+    tell: 'line',
+    phase: 'both',
+    weight: 3,
+    minRange: 2.0,
+    maxRange: 12.0,
+  },
+  {
+    id: 'eagle.dive',
+    name: { zh: '苍穹俯冲抓击', en: 'Skyfall Dive' },
+    telegraphTicks: secondsToTicks(0.8),
+    // 文档未给俯冲生效帧长；取 0.4s。
+    activeTicks: secondsToTicks(0.4),
+    recoveryTicks: secondsToTicks(1.6),
+    cooldownTicks: secondsToTicks(5.8),
+    damageMul: 1.4,
+    hitTag: 'BOTH',
+    tell: 'line',
+    phase: 'both',
+    weight: 2,
+    minRange: 0,
+    maxRange: 14,
+    forcesLanding: true,
+  },
+];
+
+export const EAGLE_KING_PROFILE: BossProfile = {
+  id: 'boss-eagle-king',
+  name: { zh: '苍穹裁决者 · 疾风鹰王', en: 'Sky Arbiter · Gale Eagle King' },
+  passive: EAGLE_KING_PASSIVE,
+  moves: EAGLE_KING_MOVES,
+};
+
+export const BOSS_PROFILES: readonly BossProfile[] = [
+  FROG_KING_PROFILE,
+  TURTLE_KING_PROFILE,
+  CROC_KING_PROFILE,
+  EAGLE_KING_PROFILE,
+];
 
 export const BOSS_PROFILE_BY_ID: Readonly<Record<string, BossProfile>> = BOSS_PROFILES.reduce(
   (acc, profile) => {
@@ -294,6 +435,13 @@ function normalizeMove(value: unknown): BossMoveDef | null {
   const knockback = finite(m.knockback, Number.NaN);
   if (Number.isFinite(knockback)) move.knockback = knockback;
   if (m.selfDefZeroInRecovery === true) move.selfDefZeroInRecovery = true;
+  const travelDistance = finite(m.travelDistance, Number.NaN);
+  if (Number.isFinite(travelDistance)) move.travelDistance = travelDistance;
+  const slowRatio = finite(m.slowRatio, Number.NaN);
+  if (Number.isFinite(slowRatio)) move.slowRatio = slowRatio;
+  const slowTicks = finite(m.slowTicks, Number.NaN);
+  if (Number.isFinite(slowTicks)) move.slowTicks = slowTicks;
+  if (m.forcesLanding === true) move.forcesLanding = true;
 
   return move;
 }

@@ -21,8 +21,15 @@ export type EnemyKind =
   | 'frog_mob'
   | 'turtle_mob'
   | 'puffer_mob'
+  | 'croc_mob'
+  | 'crab_mob'
+  | 'dragonfly_mob'
+  | 'bat_mob'
+  | 'eagle_mob'
   | 'boss_frog_king'
-  | 'boss_turtle_king';
+  | 'boss_turtle_king'
+  | 'boss_croc_king'
+  | 'boss_eagle_king';
 
 export interface LevelDirectoryItem {
   readonly number: number;
@@ -48,7 +55,7 @@ export interface StageEncounter {
   readonly atk: number;
   readonly def: number;
   readonly spd: number;
-  readonly aiStyle: 'crawl' | 'glide_cell' | 'roller' | 'hopper' | 'boss_king';
+  readonly aiStyle: 'crawl' | 'glide_cell' | 'roller' | 'hopper' | 'flyer' | 'boss_king';
   /** 击败该遭遇（或整组小怪）是否触发一次随机三选一。 */
   readonly triggersLoot?: boolean;
   readonly lootTitle?: string;
@@ -94,8 +101,8 @@ export const LEVEL_DIRECTORY: readonly LevelDirectoryItem[] = [
     id: 'stage-3',
     name: '断颌霸主 · 沼泽巨鳄王',
     subtitle: '1-3 · 爆发与控距检验',
-    unlocked: false,
-    badge: '即将开放',
+    unlocked: true,
+    badge: '可玩',
     themeColor: '#e64a3e',
     enemiesPreview: ['膨胀小河豚', '横行钳蟹', 'BOSS 沼泽巨鳄王'],
     dropsPreview: ['wings.crab', 'wings.mantis', 'beak.croc'],
@@ -105,8 +112,8 @@ export const LEVEL_DIRECTORY: readonly LevelDirectoryItem[] = [
     id: 'stage-4',
     name: '苍穹裁决者 · 疾风鹰王',
     subtitle: '1-4 · 立体空战转折',
-    unlocked: false,
-    badge: '即将开放',
+    unlocked: true,
+    badge: '可玩',
     themeColor: '#5cd8f0',
     enemiesPreview: ['疾风蜻蜓', '夜袭蝙蝠', 'BOSS 疾风鹰王'],
     dropsPreview: ['wings.dragonfly', 'wings.bat', 'body.swift'],

@@ -11,13 +11,13 @@ import {
 } from '../src/core';
 
 describe('1-2 铁背巨龟王关卡数据与 1-1~1-8 目录', () => {
-  it('目录共 8 关，1-1 / 1-2 可玩，1-3~1-8 锁定且 BOSS 名照文档', () => {
+  it('目录共 8 关，1-1~1-4 可玩，1-5~1-8 锁定且 BOSS 名照文档', () => {
     expect(LEVEL_DIRECTORY.map((l) => l.number)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     expect(LEVEL_DIRECTORY.map((l) => l.unlocked)).toEqual([
       true,
       true,
-      false,
-      false,
+      true,
+      true,
       false,
       false,
       false,

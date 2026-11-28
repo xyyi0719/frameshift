@@ -38,11 +38,10 @@ describe('36 个动物 + 机械零件配置表、6 关目录与第 1 关遭遇',
     }
   });
 
-  it('关卡目录包含 1~8 关，1-1 / 1-2 解锁；第 1 关先小怪（单细胞/小动物）再大怪 BOSS', () => {
+  it('关卡目录包含 1~8 关，1-1~1-4 解锁；第 1 关先小怪（单细胞/小动物）再大怪 BOSS', () => {
     expect(LEVEL_DIRECTORY).toHaveLength(8);
-    expect(LEVEL_DIRECTORY[0].unlocked).toBe(true);
-    expect(LEVEL_DIRECTORY[1].unlocked).toBe(true);
-    expect(LEVEL_DIRECTORY.slice(2).every((l) => !l.unlocked)).toBe(true);
+    expect(LEVEL_DIRECTORY.slice(0, 4).every((l) => l.unlocked)).toBe(true);
+    expect(LEVEL_DIRECTORY.slice(4).every((l) => !l.unlocked)).toBe(true);
 
     expect(STAGE1_CATALOG).toHaveLength(3);
     expect(STAGE1_ENCOUNTERS.length).toBeGreaterThanOrEqual(5);
