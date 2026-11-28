@@ -869,6 +869,10 @@ export class StageBattleArena {
     return this.p.y <= this.p.groundY + 0.02;
   }
 
+  private isAiDriving(): boolean {
+    return this.controlMode === 'auto' || shouldAutoTakeover(this.idleTicks);
+  }
+
   private platformSupportAt(x: number, fromY: number): number {
     let support = 0;
     for (const platform of this.stage.platforms ?? []) {
@@ -972,7 +976,8 @@ export class StageBattleArena {
         const air = this.enemies.some(
           (en) => en.alive && en.y > 0.45 && Math.abs(en.x - this.p.x) <= 3.2,
         );
-        this.aiAction(air ? '跳' : '跳', air ? 'AI 跳打空中' : 'AI 起跳');
+        const aiDriving = this.isAiDriving();
+        this.aiAction('跳', `${aiDriving ? 'AI ' : ''}${air ? '跳打空中' : '跳'}`);
       }
     }
     if (input.defend && !prev.defend) {

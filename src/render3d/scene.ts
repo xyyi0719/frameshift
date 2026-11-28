@@ -521,8 +521,13 @@ export class SceneView {
       this.desiredTarget.set(0, 1.2, 0);
     } else {
       // 经典 2.5D 横版微俯角跟随视角（P-037）：一眼看清高度差、跳跃与前路敌人！
-      const lookX = this.followX + 1.8;
-      this.desiredPos.set(lookX, 3.7 + this.levelCamLift, 11.4);
+      // 窄屏（手机）把角色放回画面内侧，避免贴左边缘被裁掉，也给右下跳跃键留出空间。
+      const viewportWidth = this.host.clientWidth || window.innerWidth;
+      const wide = Math.min(1, Math.max(0, (viewportWidth - 420) / 860));
+      const lookAhead = 0.35 + wide * 1.45;
+      const cameraZ = 11.4 + (1 - wide) * 0.9;
+      const lookX = this.followX + lookAhead;
+      this.desiredPos.set(lookX, 3.7 + this.levelCamLift, cameraZ);
       this.desiredTarget.set(lookX, 1.3 + this.levelCamLift * 0.5, 0);
     }
   }
