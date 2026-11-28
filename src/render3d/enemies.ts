@@ -52,7 +52,7 @@ export class EnemyModel3D {
 
   constructor(kind: string) {
     this.kind = kind;
-    this.isBoss = kind === 'boss_frog_king' || kind === 'turtle_king' || kind === 'boss_turtle_king' || kind === 'boss_croc_king' || kind === 'boss_eagle_king';
+    this.isBoss = kind === 'boss_frog_king' || kind === 'turtle_king' || kind === 'boss_turtle_king' || kind === 'boss_croc_king' || kind === 'boss_eagle_king' || kind === 'boss_scorpion_king' || kind === 'boss_rhino_king' || kind === 'boss_mech_chicken' || kind === 'boss_overlord_chicken';
     this.root.add(this.body);
 
     const shadowSize = this.isBoss ? 2.6 : kind === 'amoeba' || kind === 'paramecium' ? 1.35 : kind.startsWith('turtle') ? 1.7 : 1.5;
@@ -68,6 +68,16 @@ export class EnemyModel3D {
     else if (kind === 'croc_mob') this.buildCroc(0.85, false);
     else if (kind === 'boss_croc_king') this.buildCroc(1.55, true);
     else if (kind === 'eagle_mob') this.buildEagle(0.8, false);
+    else if (kind === 'chameleon_mob') this.buildChameleon(0.9);
+    else if (kind === 'gecko_mob') this.buildGecko(0.9);
+    else if (kind === 'scorpion_mob') this.buildScorpion(0.85, false);
+    else if (kind === 'boss_scorpion_king') this.buildScorpion(1.5, true);
+    else if (kind === 'ostrich_mob') this.buildOstrich(0.95);
+    else if (kind === 'elephant_mob') this.buildElephant(0.95);
+    else if (kind === 'deer_mob') this.buildDeer(0.9);
+    else if (kind === 'boss_rhino_king') this.buildRhino(1.55, true);
+    else if (kind === 'boss_mech_chicken') this.buildFrog(1.45, true);
+    else if (kind === 'boss_overlord_chicken') this.buildEagle(1.5, true);
     else if (kind === 'boss_eagle_king') this.buildEagle(1.45, true);
     else if (kind === 'turtle_mob') this.buildTurtle(0.9, false);
     else if (kind === 'turtle_king' || kind === 'boss_turtle_king') this.buildTurtle(1.6, true);
@@ -465,6 +475,190 @@ export class EnemyModel3D {
     this.body.scale.setScalar(0.8);
   }
 
+  /** 1-5 · 变色龙：卷尾 + 弹舌。 */
+  private buildChameleon(scale: number): void {
+    const skin = toonMaterial({ color: 0x5b9a54 });
+    const accent = toonMaterial({ color: 0x9bd15a });
+    const body = addOutlined(this.body, new THREE.SphereGeometry(0.48, 10, 7), skin, [0, 0.55, 0]);
+    body.scale.set(1.25, 0.8, 0.9);
+    const head = addOutlined(this.body, new THREE.SphereGeometry(0.28, 8, 6), accent, [0.5, 0.68, 0]);
+    head.scale.set(1.2, 0.9, 1);
+    for (const z of [-0.18, 0.18]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.08, 6, 5), new THREE.MeshBasicMaterial({ color: 0xffd86a }));
+      eye.position.set(0.64, 0.73, z);
+      this.body.add(eye);
+    }
+    const tongue = addOutlined(this.body, new THREE.CylinderGeometry(0.025, 0.035, 0.75, 5), toonMaterial({ color: 0xff6b87 }), [0.95, 0.64, 0], [0, 0, Math.PI / 2]);
+    this.animParts.push(tongue);
+    const tail = addOutlined(this.body, new THREE.TorusGeometry(0.24, 0.045, 5, 12, Math.PI * 1.5), accent, [-0.55, 0.5, 0], [0, 0, 0.4]);
+    this.animParts.push(tail);
+    for (const [x, z] of [[0.3, -0.34], [0.3, 0.34], [-0.3, -0.32], [-0.3, 0.32]] as const) {
+      this.animParts.push(addOutlined(this.body, new THREE.BoxGeometry(0.22, 0.16, 0.16), skin, [x, 0.16, z]));
+    }
+    this.baseScale = scale;
+    this.body.scale.setScalar(scale);
+  }
+
+  /** 1-5 · 壁虎：小蜥蜴 + 可断长尾。 */
+  private buildGecko(scale: number): void {
+    const skin = toonMaterial({ color: 0x8cbc62 });
+    const body = addOutlined(this.body, new THREE.SphereGeometry(0.42, 9, 6), skin, [0, 0.42, 0]);
+    body.scale.set(1.35, 0.55, 0.9);
+    const head = addOutlined(this.body, new THREE.SphereGeometry(0.22, 7, 5), skin, [0.5, 0.44, 0]);
+    for (const z of [-0.12, 0.12]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.045, 6, 5), new THREE.MeshBasicMaterial({ color: 0x221a12 }));
+      eye.position.set(0.64, 0.5, z);
+      this.body.add(eye);
+    }
+    const tail = addOutlined(this.body, new THREE.ConeGeometry(0.12, 0.9, 6), skin, [-0.75, 0.34, 0], [0, 0, Math.PI / 2]);
+    this.animParts.push(tail);
+    for (const [x, z] of [[0.28, -0.3], [0.28, 0.3], [-0.26, -0.28], [-0.26, 0.28]] as const) {
+      this.animParts.push(addOutlined(this.body, new THREE.BoxGeometry(0.18, 0.12, 0.14), skin, [x, 0.13, z]));
+    }
+    this.baseScale = scale;
+    this.body.scale.setScalar(scale);
+  }
+
+  /** 1-5 · 幽光巨蝎：钳 + 分节尾 + 毒针。 */
+  private buildScorpion(scale: number, isBoss: boolean): void {
+    const shell = toonMaterial({ color: isBoss ? 0x3d3a68 : 0x5a557a });
+    const glow = toonMaterial({ color: isBoss ? 0x65ff8e : 0x85c66d });
+    const body = addOutlined(this.body, new THREE.SphereGeometry(0.48, 10, 7), shell, [0, 0.48, 0]);
+    body.scale.set(1.2, 0.6, 0.9);
+    for (const z of [-0.2, 0.2]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.05, 6, 5), new THREE.MeshBasicMaterial({ color: 0xaaff9b }));
+      eye.position.set(0.38, 0.58, z);
+      this.body.add(eye);
+    }
+    // 双钳
+    for (const side of [-1, 1] as const) {
+      const arm = addOutlined(this.body, new THREE.CylinderGeometry(0.06, 0.08, 0.55, 5), shell, [0.35, 0.5, side * 0.34], [side * 0.5, 0, Math.PI / 2]);
+      const claw = addOutlined(this.body, new THREE.ConeGeometry(0.14, 0.34, 5), glow, [0.72, 0.5, side * 0.44], [0, 0, side * 0.6]);
+      this.animParts.push(arm, claw);
+    }
+    // 分节尾巴
+    for (let i = 0; i < 4; i += 1) {
+      const seg = addOutlined(this.body, new THREE.SphereGeometry(0.13 - i * 0.015, 6, 5), shell, [-0.4 - i * 0.16, 0.62 + i * 0.18, 0]);
+      this.animParts.push(seg);
+    }
+    addOutlined(this.body, new THREE.ConeGeometry(0.1, 0.35, 5), glow, [-1.0, 1.35, 0], [0, 0, -0.5]);
+    // 腿
+    for (const [x, z] of [[0.25, -0.35], [0.1, -0.4], [-0.1, 0.38], [-0.25, 0.34]] as const) {
+      this.animParts.push(addOutlined(this.body, new THREE.CylinderGeometry(0.03, 0.05, 0.3, 4), shell, [x, 0.18, z], [0, 0, z > 0 ? 0.3 : -0.3]));
+    }
+    if (isBoss) {
+      const aura = new THREE.Mesh(new THREE.RingGeometry(1.2, 1.45, 36), new THREE.MeshBasicMaterial({ color: 0x66ff9b, side: THREE.DoubleSide, transparent: true, opacity: 0.55 }));
+      aura.rotation.x = -Math.PI / 2;
+      aura.position.y = 0.03;
+      this.auraRing = aura;
+      this.root.add(aura);
+    }
+    this.baseScale = scale;
+    this.body.scale.setScalar(scale);
+  }
+
+  /** 1-6 · 鸵鸟：长颈 + 长腿。 */
+  private buildOstrich(scale: number): void {
+    const feather = toonMaterial({ color: 0x5f4d43 });
+    const neck = toonMaterial({ color: 0xe6c79a });
+    const body = addOutlined(this.body, new THREE.SphereGeometry(0.45, 9, 7), feather, [0, 0.9, 0]);
+    body.scale.set(1.2, 0.85, 0.8);
+    const neckMesh = addOutlined(this.body, new THREE.CylinderGeometry(0.08, 0.11, 0.8, 5), neck, [0.42, 1.35, 0], [0, 0, -0.25]);
+    this.animParts.push(neckMesh);
+    addOutlined(this.body, new THREE.SphereGeometry(0.16, 7, 5), neck, [0.55, 1.75, 0]);
+    addOutlined(this.body, new THREE.ConeGeometry(0.07, 0.24, 4), toonMaterial({ color: 0xf0b54d }), [0.72, 1.74, 0], [0, 0, -Math.PI / 2]);
+    for (const z of [-0.16, 0.16]) {
+      this.animParts.push(addOutlined(this.body, new THREE.CylinderGeometry(0.045, 0.06, 0.75, 4), neck, [0.08, 0.38, z]));
+    }
+    this.baseScale = scale;
+    this.body.scale.setScalar(scale);
+  }
+
+  /** 1-6 · 小象：大耳 + 象鼻 + 象牙。 */
+  private buildElephant(scale: number): void {
+    const skin = toonMaterial({ color: 0x8a8c96 });
+    const dark = toonMaterial({ color: 0x6c6d78 });
+    const body = addOutlined(this.body, new THREE.SphereGeometry(0.72, 11, 8), skin, [0, 0.72, 0]);
+    body.scale.set(1.2, 0.85, 0.95);
+    const head = addOutlined(this.body, new THREE.SphereGeometry(0.42, 9, 7), skin, [0.65, 0.78, 0]);
+    const trunk = addOutlined(this.body, new THREE.CylinderGeometry(0.09, 0.12, 0.7, 6), skin, [0.95, 0.5, 0], [0, 0, -0.35]);
+    this.animParts.push(trunk);
+    for (const z of [-0.3, 0.3]) {
+      const ear = new THREE.Mesh(new THREE.CircleGeometry(0.34, 8), dark);
+      ear.position.set(0.58, 0.87, z);
+      ear.rotation.y = z > 0 ? 0.3 : -0.3;
+      this.body.add(ear);
+    }
+    addOutlined(this.body, new THREE.ConeGeometry(0.05, 0.3, 4), toonMaterial({ color: 0xfff1c9 }), [0.92, 0.45, -0.2], [0, 0, Math.PI]);
+    addOutlined(this.body, new THREE.ConeGeometry(0.05, 0.3, 4), toonMaterial({ color: 0xfff1c9 }), [0.92, 0.45, 0.2], [0, 0, Math.PI]);
+    for (const [x, z] of [[0.4, -0.45], [0.4, 0.45], [-0.4, -0.42], [-0.4, 0.42]] as const) {
+      this.animParts.push(addOutlined(this.body, new THREE.CylinderGeometry(0.13, 0.17, 0.38, 5), dark, [x, 0.2, z]));
+    }
+    this.baseScale = scale;
+    this.body.scale.setScalar(scale);
+  }
+
+  /** 1-6 · 野鹿：鹿角 + 修长四肢。 */
+  private buildDeer(scale: number): void {
+    const fur = toonMaterial({ color: 0x9a6a42 });
+    const antler = toonMaterial({ color: 0xe1c88d });
+    const body = addOutlined(this.body, new THREE.SphereGeometry(0.42, 9, 7), fur, [0, 0.72, 0]);
+    body.scale.set(1.35, 0.7, 0.8);
+    const head = addOutlined(this.body, new THREE.SphereGeometry(0.24, 8, 6), fur, [0.55, 1.05, 0]);
+    for (const side of [-1, 1] as const) {
+      const a1 = addOutlined(this.body, new THREE.CylinderGeometry(0.025, 0.035, 0.42, 4), antler, [0.45, 1.35, side * 0.12], [0, 0, side * 0.3]);
+      this.animParts.push(a1);
+      const a2 = addOutlined(this.body, new THREE.CylinderGeometry(0.018, 0.025, 0.26, 4), antler, [0.35, 1.5, side * 0.24], [0, 0, side * 0.6]);
+      this.animParts.push(a2);
+    }
+    for (const z of [-0.1, 0.1]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.04, 6, 5), new THREE.MeshBasicMaterial({ color: 0x20160f }));
+      eye.position.set(0.68, 1.08, z);
+      this.body.add(eye);
+    }
+    for (const [x, z] of [[0.3, -0.28], [0.3, 0.28], [-0.32, -0.26], [-0.32, 0.26]] as const) {
+      this.animParts.push(addOutlined(this.body, new THREE.CylinderGeometry(0.035, 0.045, 0.7, 4), fur, [x, 0.35, z]));
+    }
+    void head;
+    this.baseScale = scale;
+    this.body.scale.setScalar(scale);
+  }
+
+  /** 1-6 · 裂地犀牛王：巨大躯体 + 角 + 装甲。 */
+  private buildRhino(scale: number, isBoss: boolean): void {
+    const hide = toonMaterial({ color: isBoss ? 0x6c4b3d : 0x7d5a45 });
+    const armor = toonMaterial({ color: 0x9b8262 });
+    const horn = toonMaterial({ color: 0xfff0c2 });
+    const body = addOutlined(this.body, new THREE.SphereGeometry(0.82, 11, 8), hide, [0, 0.7, 0]);
+    body.scale.set(1.45, 0.9, 0.9);
+    const head = addOutlined(this.body, new THREE.SphereGeometry(0.46, 9, 7), hide, [0.85, 0.68, 0]);
+    void head;
+    const hornMesh = addOutlined(this.body, new THREE.ConeGeometry(0.13, 0.55, 5), horn, [1.2, 0.72, 0], [0, 0, -Math.PI / 2]);
+    this.animParts.push(hornMesh);
+    addOutlined(this.body, new THREE.ConeGeometry(0.09, 0.35, 5), horn, [1.2, 0.45, 0], [0, 0, -Math.PI / 2]);
+    for (const x of [-0.2, 0.2, 0.45]) {
+      const plate = addOutlined(this.body, new THREE.BoxGeometry(0.3, 0.12, 0.95), armor, [x, 1.15, 0]);
+      this.animParts.push(plate);
+    }
+    for (const z of [-0.2, 0.2]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.05, 6, 5), new THREE.MeshBasicMaterial({ color: 0xffd45a }));
+      eye.position.set(0.7, 0.82, z);
+      this.body.add(eye);
+    }
+    for (const [x, z] of [[0.45, -0.5], [0.45, 0.5], [-0.45, -0.48], [-0.45, 0.48]] as const) {
+      this.animParts.push(addOutlined(this.body, new THREE.CylinderGeometry(0.13, 0.17, 0.38, 5), hide, [x, 0.2, z]));
+    }
+    if (isBoss) {
+      const aura = new THREE.Mesh(new THREE.RingGeometry(1.35, 1.6, 40), new THREE.MeshBasicMaterial({ color: 0xff8c3a, side: THREE.DoubleSide, transparent: true, opacity: 0.6 }));
+      aura.rotation.x = -Math.PI / 2;
+      aura.position.y = 0.03;
+      this.auraRing = aura;
+      this.root.add(aura);
+    }
+    this.baseScale = scale;
+    this.body.scale.setScalar(scale);
+  }
+
   /** 1-3 · 沼泽巨鳄王：长吻、背甲、四短腿、长尾。 */
   private buildCroc(scale: number, isBoss: boolean): void {
     const hide = toonMaterial({ color: isBoss ? 0x365f45 : 0x4f7a52 });
@@ -628,7 +822,7 @@ export class EnemyModel3D {
   }
 
   getHeadWorld(out: THREE.Vector3): THREE.Vector3 {
-    const h = this.kind.startsWith('turtle') ? (this.isBoss ? 1.9 : 0.95) : this.kind === 'puffer_mob' ? 1.1 : this.kind.startsWith('croc') ? (this.isBoss ? 1.1 : 0.8) : this.kind.startsWith('eagle') ? (this.isBoss ? 1.7 : 1.1) : this.kind === 'crab_mob' ? 0.75 : this.kind === 'dragonfly_mob' || this.kind === 'bat_mob' ? 0.95 : this.isBoss ? 2.4 : this.kind === 'amoeba' || this.kind === 'paramecium' ? 1.2 : 1.45;
+    const h = this.kind.startsWith('turtle') ? (this.isBoss ? 1.9 : 0.95) : this.kind === 'puffer_mob' ? 1.1 : this.kind.startsWith('croc') ? (this.isBoss ? 1.1 : 0.8) : this.kind.startsWith('eagle') ? (this.isBoss ? 1.7 : 1.1) : this.kind === 'crab_mob' ? 0.75 : this.kind === 'dragonfly_mob' || this.kind === 'bat_mob' ? 0.95 : this.kind.startsWith('scorpion') || this.kind === 'boss_scorpion_king' ? (this.isBoss ? 1.7 : 0.9) : this.kind === 'boss_rhino_king' ? 1.3 : this.kind === 'elephant_mob' ? 1.2 : this.kind === 'ostrich_mob' ? 1.8 : this.isBoss ? 2.4 : this.kind === 'amoeba' || this.kind === 'paramecium' ? 1.2 : 1.45;
     return out.set(this.worldX + this.lunge, this.worldY + h, this.worldZ);
   }
 
@@ -661,6 +855,23 @@ export class EnemyModel3D {
       const bob = this.moving ? Math.abs(Math.sin(now * 10)) * 0.1 : 0;
       this.body.position.y = bob;
       this.body.scale.setScalar(punch);
+    } else if (
+      this.kind === 'chameleon_mob' ||
+      this.kind === 'gecko_mob' ||
+      this.kind === 'scorpion_mob' ||
+      this.kind === 'boss_scorpion_king' ||
+      this.kind === 'ostrich_mob' ||
+      this.kind === 'elephant_mob' ||
+      this.kind === 'deer_mob' ||
+      this.kind === 'boss_rhino_king'
+    ) {
+      const base = this.baseScale || 1;
+      const bob = this.moving ? Math.abs(Math.sin(now * 8 + this.worldX)) * 0.045 : 0;
+      this.body.position.y = bob;
+      this.body.scale.set(base * this.phaseScale * punch, base * this.phaseScale * punch, base * this.phaseScale * punch);
+      for (let i = 0; i < this.animParts.length; i += 1) {
+        this.animParts[i].rotation.z += Math.sin(now * 6 + i) * 0.002;
+      }
     } else if (this.kind === 'croc_mob' || this.kind === 'boss_croc_king') {
       const base = this.baseScale || 1;
       const bob = this.moving ? Math.abs(Math.sin(now * 7)) * 0.05 : 0;
@@ -670,6 +881,8 @@ export class EnemyModel3D {
       const base = this.baseScale || 1;
       const flap = Math.sin(now * (this.isBoss ? 6 : 9)) * 0.22;
       this.body.position.y = 0.06 * Math.sin(now * 4);
+      const exposeTarget = this.exposed ? 0.32 : 0;
+      this.body.rotation.z += (exposeTarget - this.body.rotation.z) * Math.min(1, 0.2);
       this.body.scale.set(base * this.phaseScale * punch, base * this.phaseScale * punch, base * this.phaseScale * punch);
       for (let i = 0; i < this.animParts.length; i += 1) {
         const part = this.animParts[i];

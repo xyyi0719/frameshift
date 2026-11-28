@@ -2065,3 +2065,103 @@ body.is-dragging * { cursor: grabbing !important; }
   .conversion-effect { font-size: 14px; }
   .title-source { top: 10px; right: 10px; font-size: 9px; padding: 5px 8px; }
 }
+
+/* P-080：手动移动 / 虚拟摇杆 / 控制模式 */
+.control-mode-btn {
+  padding: 4px 9px;
+  border: 1px solid rgba(95, 227, 200, 0.45);
+  border-radius: 5px;
+  background: rgba(95, 227, 200, 0.1);
+  color: #bafff2;
+  font-size: 9px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.control-mode-btn:hover { border-color: #8dffe8; background: rgba(95, 227, 200, 0.18); }
+.touch-controls {
+  position: absolute;
+  inset: 0;
+  z-index: 29;
+  pointer-events: none;
+}
+.touch-controls[hidden] { display: none !important; }
+.virtual-stick {
+  position: absolute;
+  left: 18px;
+  bottom: 84px;
+  width: 116px;
+  height: 116px;
+  border-radius: 50%;
+  pointer-events: auto;
+  touch-action: none;
+}
+.virtual-stick-base {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(95, 227, 200, 0.4);
+  background: radial-gradient(circle at 50% 45%, rgba(95, 227, 200, 0.16), rgba(5, 18, 24, 0.45));
+  box-shadow: inset 0 0 24px rgba(95, 227, 200, 0.12);
+  opacity: 0.65;
+  transition: opacity 120ms ease, border-color 120ms ease;
+}
+.virtual-stick.active .virtual-stick-base { opacity: 1; border-color: rgba(141, 255, 232, 0.9); }
+.virtual-stick-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 48px;
+  height: 48px;
+  margin: -24px 0 0 -24px;
+  border-radius: 50%;
+  border: 2px solid rgba(200, 255, 248, 0.7);
+  background: rgba(95, 227, 200, 0.48);
+  box-shadow: 0 3px 0 rgba(2, 12, 16, 0.45);
+  transition: transform 80ms ease-out;
+}
+.virtual-stick.active .virtual-stick-knob { transition: none; }
+.virtual-jump-btn {
+  position: absolute;
+  right: 22px;
+  bottom: 92px;
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 203, 90, 0.62);
+  background: rgba(80, 55, 12, 0.55);
+  color: #ffe39a;
+  font-size: 22px;
+  font-weight: 900;
+  pointer-events: auto;
+  touch-action: none;
+  opacity: 0.78;
+  box-shadow: 0 4px 0 rgba(18, 12, 4, 0.5);
+}
+.virtual-jump-btn.active { transform: translateY(3px); opacity: 1; box-shadow: 0 1px 0 rgba(18, 12, 4, 0.6); }
+@media (max-width: 760px) {
+  .auto-hud-bar { bottom: 8px; gap: 5px; padding: 5px 7px; transform: translateX(-50%) scale(0.86); transform-origin: bottom center; }
+  .auto-hotkey-hint { display: none; }
+  .hud-back-actions { padding-left: 4px; }
+  .virtual-stick { left: 12px; bottom: 72px; }
+  .virtual-jump-btn { right: 14px; bottom: 78px; }
+}
+
+@media (max-width: 760px) {
+  .focus-tutorial-card { bottom: 210px; }
+  .focus-keys { gap: 6px; }
+  .touch-controls { z-index: 34; }
+}
+
+.result-stat.note { grid-column: 1 / -1; }
+.result-stat.note b { font-size: 10px; color: #b9d9d4; font-family: var(--font-body, inherit); }
+.poison-badge {
+  margin-left: 6px;
+  padding: 2px 6px;
+  border: 1px solid rgba(155, 255, 160, 0.55);
+  border-radius: 4px;
+  background: rgba(62, 120, 54, 0.35);
+  color: #b9ffab;
+  font-family: var(--font-mono);
+  font-size: 8px;
+}
+.poison-badge[hidden] { display: none !important; }

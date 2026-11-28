@@ -21,6 +21,9 @@ import {
   createCreature,
   buildLootOptions,
   settleStage,
+  loadSave,
+  writeSave,
+  removeSave,
   SOURCE_FIRST_CLEAR,
   SOURCE_REPEAT_CLEAR,
   SOURCE_THREE_STAR_BONUS,
@@ -266,7 +269,7 @@ export class App {
       onBackToAssembly: () => this.goScreen('assembly'),
       onBackToTitle: () => this.goScreen('title'),
       onEnterLevel: (item) => {
-        if (item.unlocked && item.number <= 4) this.enterStage(item.number);
+        if (item.unlocked) this.enterStage(item.number);
       },
     });
 
@@ -293,9 +296,9 @@ export class App {
 
     window.addEventListener('keydown', this.onGlobalKey);
 
-    const savedEconomy = loadEconomy();
+    const savedEconomy = loadSave(localStorage);
     this.source = savedEconomy.source;
-    this.clearedLevels = savedEconomy.clearedLevels;
+    this.clearedLevels = { ...savedEconomy.clearedLevels };
     for (const key of Object.keys(this.clearedLevels)) {
       if (this.clearedLevels[key]?.cleared) this.clearedStages.add(Number(key.split('-')[1]));
     }
@@ -335,7 +338,16 @@ export class App {
       : undefined;
     this.transition.run(() => {
       this.applyScreenImmediate('level');
-      this.battle.start(stage, this.stats, stageNumber === 1);
+      let mechPartCount = 0;
+      let maxPartLevel = 1;
+      for (const slot of SLOT_IDS) {
+        for (const part of this.creature.slots[slot]) {
+          const def = PART_BY_ID[part.defId];
+          if (def?.theme === 'mech') mechPartCount += 1;
+          maxPartLevel = Math.max(maxPartLevel, part.level);
+        }
+      }
+      this.battle.start(stage, this.stats, stageNumber === 1, { mechPartCount, maxPartLevel });
     }, banner);
   }
 
@@ -445,7 +457,7 @@ export class App {
   }
 
   private saveEconomy(): void {
-    saveEconomy(this.source, this.clearedLevels);
+    writeSave(localStorage, { source: this.source, clearedLevels: this.clearedLevels });
     this.refreshSourceUI();
   }
 
@@ -689,7 +701,7 @@ export class App {
     this.source = 0;
     this.clearedLevels = {};
     this.clearedStages.clear();
-    saveEconomy(0, {});
+    removeSave(localStorage);
     this.undoBtn.disabled = true;
     this.refresh();
     this.refreshSourceUI();
@@ -757,35 +769,5 @@ export class App {
     this.player.dispose();
     this.scene.dispose();
     this.root.replaceChildren();
-  }
-}
-
-
-const ECONOMY_STORAGE_KEY = 'build-a-chick.economy.v1';
-
-function loadEconomy(): { source: number; clearedLevels: Record<string, { stars?: number; cleared?: boolean }> } {
-  try {
-    const raw = localStorage.getItem(ECONOMY_STORAGE_KEY);
-    if (!raw) return { source: 0, clearedLevels: {} };
-    const parsed = JSON.parse(raw) as {
-      source?: unknown;
-      clearedLevels?: unknown;
-    };
-    const source = typeof parsed.source === 'number' && Number.isFinite(parsed.source) ? Math.max(0, Math.round(parsed.source)) : 0;
-    const clearedLevels =
-      parsed.clearedLevels && typeof parsed.clearedLevels === 'object'
-        ? (parsed.clearedLevels as Record<string, { stars?: number; cleared?: boolean }>)
-        : {};
-    return { source, clearedLevels };
-  } catch {
-    return { source: 0, clearedLevels: {} };
-  }
-}
-
-function saveEconomy(source: number, clearedLevels: Record<string, { stars?: number; cleared?: boolean }>): void {
-  try {
-    localStorage.setItem(ECONOMY_STORAGE_KEY, JSON.stringify({ source, clearedLevels }));
-  } catch {
-    /* 本地存储不可用时只保留内存态 */
   }
 }

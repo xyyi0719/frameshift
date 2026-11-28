@@ -58,6 +58,7 @@ export class SceneView {
   private lawnMesh: THREE.Mesh | null = null;
   private pondMesh: THREE.Mesh | null = null;
   private levelCamLift = 0;
+  private levelPlatforms: readonly { x: number; height: number; width?: number }[] = [];
   private lawnMat: THREE.MeshToonMaterial | null = null;
   private trackMat: THREE.MeshToonMaterial | null = null;
   private pondMat: THREE.MeshBasicMaterial | null = null;
@@ -399,7 +400,30 @@ export class SceneView {
       cloud.position.set(x, 4.2 + (Math.abs(x) % 3) * 0.5, -7.5);
       this.skyGroup.add(cloud);
     }
-    for (const [x, z, s] of [[5, -6.0, 1.2], [19, -7.0, 1.5], [34, -6.2, 1.1], [47, -6.8, 1.4]] as const) {
+    const islandDefs =
+      this.levelPlatforms.length > 0
+        ? this.levelPlatforms.map((p) => ({ x: p.x, z: 0, height: p.height, width: p.width ?? 3.4 }))
+        : [
+            { x: 8, z: -5.8, height: 0, width: 3.4 },
+            { x: 16, z: -5.2, height: 1.2, width: 3.4 },
+            { x: 24, z: -5.8, height: 0.6, width: 3.4 },
+            { x: 33, z: -5.2, height: 1.6, width: 3.4 },
+          ];
+    for (const p of islandDefs) {
+      const topY = p.height + 0.02;
+      const top = new THREE.Mesh(new THREE.CylinderGeometry(p.width / 2, p.width / 2 + 0.18, 0.22, 8), islandTop);
+      top.position.set(p.x, topY, 0);
+      const island = new THREE.Mesh(new THREE.ConeGeometry(p.width / 2 + 0.12, 1.7, 8), islandMat);
+      island.rotation.x = Math.PI;
+      island.position.set(p.x, topY - 0.95, 0);
+      this.skyGroup.add(island, top);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(p.width / 2, 0.035, 4, 20), cloudMat);
+      rim.rotation.x = Math.PI / 2;
+      rim.position.set(p.x, topY, 0);
+      this.skyGroup.add(rim);
+    }
+    // 远景云上浮岛，保证空域有纵深但不挡路
+    for (const [x, z, s] of [[19, -7.0, 1.5], [34, -6.2, 1.1], [47, -6.8, 1.4]] as const) {
       const island = new THREE.Mesh(new THREE.ConeGeometry(1.5, 1.6, 7), islandMat);
       island.rotation.x = Math.PI;
       island.position.set(x, 1.2, z);
@@ -414,13 +438,18 @@ export class SceneView {
 
   /** 切换关卡地貌；长度/木桩变化时重建整条关卡几何。 */
   setTheme(
-    theme: 'pond' | 'quarry' | 'swamp' | 'sky',
+    theme: 'pond' | 'quarry' | 'swamp' | 'sky' | 'grass',
     length = STAGE1_LENGTH,
     hurdleX = STAGE1_HURDLE_X,
+    platforms: readonly { x: number; height: number; width?: number }[] = [],
   ): void {
-    const needRebuild = Math.abs(this.levelLength - length) > 1e-6 || this.levelHurdle !== hurdleX;
+    const needRebuild =
+      Math.abs(this.levelLength - length) > 1e-6 ||
+      this.levelHurdle !== hurdleX ||
+      JSON.stringify(this.levelPlatforms) !== JSON.stringify(platforms);
     this.levelLength = length;
     this.levelHurdle = hurdleX;
+    this.levelPlatforms = platforms;
     if (needRebuild) {
       this.levelGroup.clear();
       this.sporeOrbs.length = 0;
@@ -436,8 +465,8 @@ export class SceneView {
     this.hillGroup.visible = theme !== 'sky';
     if (this.fenceMesh) this.fenceMesh.visible = theme !== 'sky';
     for (const orb of this.sporeOrbs) orb.visible = theme === 'pond';
-    if (this.lawnMat) this.lawnMat.color.setHex(theme === 'quarry' ? 0xb8c39b : theme === 'swamp' ? 0x596b4d : 0x9ad47e);
-    if (this.trackMat) this.trackMat.color.setHex(theme === 'quarry' ? 0xcbbd96 : theme === 'swamp' ? 0x776a52 : 0xebd9ae);
+    if (this.lawnMat) this.lawnMat.color.setHex(theme === 'quarry' ? 0xb8c39b : theme === 'swamp' ? 0x596b4d : theme === 'grass' ? 0xa9c76f : 0x9ad47e);
+    if (this.trackMat) this.trackMat.color.setHex(theme === 'quarry' ? 0xcbbd96 : theme === 'swamp' ? 0x776a52 : theme === 'grass' ? 0xd8c98c : 0xebd9ae);
     if (this.pondMat) this.pondMat.color.setHex(theme === 'quarry' ? 0x8bc7cf : theme === 'swamp' ? 0x34554b : 0x73d2e6);
     this.levelCamLift = theme === 'sky' ? 1.9 : theme === 'swamp' ? -0.25 : 0;
   }

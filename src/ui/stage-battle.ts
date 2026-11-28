@@ -11,6 +11,9 @@
 import * as THREE from 'three';
 import {
   autoPilot,
+  rateStars,
+  IDLE_TAKEOVER_TICKS,
+  shouldAutoTakeover,
   stepBossMove,
   type BossMoveDef,
   type BossMoveState,
@@ -20,18 +23,21 @@ import {
   type PilotInput,
   type PilotState,
   type PilotThreat,
+  type ManualInput,
   type LootOption,
   type SettleOutcome,
 } from '../core';
 import type { ChickModel } from '../render3d/chick';
 import { EnemyModel3D } from '../render3d/enemies';
 import { BossTelegraphFx } from '../render3d/boss-fx';
+import { HazardZone3D } from '../render3d/hazards';
 import type { SceneView } from '../render3d/scene';
+import { AutoControl, DEFAULT_CONTROL_MODE, ManualControl, type ControlSource } from './control-source';
 import { el } from './dom';
 import { t } from './strings';
 import type { RuntimeEncounter, StageRuntime } from './stage-runtime';
 
-type TutorialStep = 'advance' | 'jump' | 'guard' | 'loot' | 'done';
+type TutorialStep = 'move' | 'jump' | 'attack' | 'dodge' | 'loot' | 'done';
 
 interface ActiveEnemy {
   readonly def: RuntimeEncounter;
@@ -56,12 +62,16 @@ interface ActiveEnemy {
   phase: 1 | 2;
   moveState: BossMoveState;
   moveDef: BossMoveDef | null;
+  airborne: boolean;
+  invincible: boolean;
+  stunTicks: number;
   wave: 0 | 1 | 2;
 }
 
 interface PlayerState {
   x: number;
   y: number;
+  groundY: number;
   vx: number;
   vy: number;
   facing: 1 | -1;
@@ -94,6 +104,12 @@ interface Projectile3D {
   pierce: boolean;
   poison: boolean;
   slow: boolean;
+}
+
+interface ActiveHazard {
+  readonly zone: HazardZone3D;
+  armed: boolean;
+  remaining: number;
 }
 
 interface BeamFx3D {
@@ -185,6 +201,19 @@ export class StageBattleArena {
   private pauseBtn!: HTMLButtonElement;
   private readonly pauseCover: HTMLElement;
   private readonly aiActionEl: HTMLElement;
+  private readonly controlModeEl: HTMLButtonElement;
+  private readonly autoControl = new AutoControl();
+  private readonly manualControl = new ManualControl();
+  private control: ControlSource = this.autoControl;
+  private controlMode: 'auto' | 'manual' = DEFAULT_CONTROL_MODE;
+  private idleTicks = 0;
+  private manualInput: ManualInput = { left: false, right: false, jump: false };
+  private injectedManual: ManualInput | null = null;
+  private readonly heldKeys = new Set<string>();
+  private joystickDir: -1 | 0 | 1 = 0;
+  private pointerJump = false;
+  private readonly touchControls: HTMLElement;
+  private readonly joystickKnob: HTMLElement;
 
   private readonly floatLayer: HTMLElement;
   private readonly resultModal: HTMLElement;
@@ -200,6 +229,10 @@ export class StageBattleArena {
   private lootServed = 0;
   private bankedSource = 0;
   private shieldHp = 0;
+  private hazards: ActiveHazard[] = [];
+  private readonly poisonBadge: HTMLElement;
+  private poisonContact = false;
+  private poisonTickTimer = 0;
   private readonly waveLooted = [false, false, false];
   private readonly waveOf = new Map<string, 0 | 1 | 2>();
   private finished = false;
@@ -218,8 +251,16 @@ export class StageBattleArena {
   private playerStats!: CreatureStats;
   private p!: PlayerState;
   private enemies: ActiveEnemy[] = [];
-  private tutorialStep: TutorialStep = 'advance';
+  private tutorialStep: TutorialStep = 'move';
+  private inputKind: 'keyboard' | 'touch' = 'keyboard';
+  private jumpHintShown = false;
   private tutorialDoneOnce = false;
+  private tutorialSteps = 0;
+  private dodgedHeavyBites = 0;
+  private airHits = 0;
+  private comboCount = 0;
+  private mechPartCount = 0;
+  private maxPartLevel = 1;
   private tutorialStepAt = 0;
   private elapsed = 0;
   private bioBannerTimer = 0;
@@ -259,6 +300,9 @@ export class StageBattleArena {
     pTop.append(el('span', 'battle-name', '你的小鸡'));
     this.playerHpText = el('span', 'battle-hp-text', '30 / 30');
     pTop.append(this.playerHpText);
+    this.poisonBadge = el('span', 'poison-badge', '中毒');
+    this.poisonBadge.hidden = true;
+    pTop.append(this.poisonBadge);
     const pTrack = el('div', 'battle-hp-track');
     this.playerHpFill = el('i', 'battle-hp-fill');
     pTrack.append(this.playerHpFill);
@@ -326,6 +370,12 @@ export class StageBattleArena {
     this.autoStatus = autoLeft;
     this.autoBar.append(autoLeft);
 
+    this.controlModeEl = el('button', 'control-mode-btn', this.controlMode === 'manual' ? '手动' : '全自动');
+    this.controlModeEl.type = 'button';
+    this.controlModeEl.title = '切换手动移动 / 全自动';
+    this.controlModeEl.addEventListener('click', () => this.toggleControlMode());
+    this.autoBar.append(this.controlModeEl);
+
     const speedWrap = el('div', 'auto-speed');
     speedWrap.append(el('span', 'auto-speed-label', '速度'));
     for (const n of [1, 2] as const) {
@@ -354,6 +404,18 @@ export class StageBattleArena {
     mapBtn.addEventListener('click', () => this.cb.onGoLevelSelect());
     backWrap.append(asmBtn, mapBtn);
     this.autoBar.append(backWrap);
+
+    // 触屏/鼠标虚拟摇杆（左） + 跳跃（右）
+    this.touchControls = el('div', 'touch-controls');
+    const joystick = el('div', 'virtual-stick');
+    const stickBase = el('div', 'virtual-stick-base');
+    this.joystickKnob = el('div', 'virtual-stick-knob');
+    stickBase.append(this.joystickKnob);
+    joystick.append(stickBase);
+    const jumpPad = el('button', 'virtual-jump-btn', '跳');
+    jumpPad.type = 'button';
+    this.setupVirtualControls(joystick, jumpPad);
+    this.touchControls.append(joystick, jumpPad);
 
     // AI 决策可视化：图标 + 一行小字
     this.aiActionEl = el('div', 'ai-action-banner');
@@ -404,6 +466,7 @@ export class StageBattleArena {
       this.hud,
       this.bioBanner,
       this.bossTellLabel,
+      this.touchControls,
       this.focusCard,
       this.autoBar,
       this.aiActionEl,
@@ -415,10 +478,18 @@ export class StageBattleArena {
     this.scene.attach(this.bossFx.group);
 
     window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
   }
 
-  start(stage: StageRuntime, playerStats: CreatureStats, showTutorial: boolean): void {
+  start(
+    stage: StageRuntime,
+    playerStats: CreatureStats,
+    showTutorial: boolean,
+    loadout: { mechPartCount: number; maxPartLevel: number } = { mechPartCount: 0, maxPartLevel: 1 },
+  ): void {
     this.stage = stage;
+    this.mechPartCount = loadout.mechPartCount;
+    this.maxPartLevel = loadout.maxPartLevel;
     this.stop();
     this.playerStats = playerStats;
     this.active = true;
@@ -437,22 +508,55 @@ export class StageBattleArena {
     this.bossRng = new PilotRng(0xb055);
     this.bossTick = 0;
     this.bossFx.clear();
+    for (const h of this.hazards) {
+      this.scene.detach(h.zone.group);
+      h.zone.dispose();
+    }
+    this.hazards = [];
+    for (const zone of stage.hazards ?? []) {
+      this.addHazardZone(zone.x, zone.radius, zone.dps, zone.durationTicks, false);
+    }
+    this.poisonBadge.hidden = true;
+    this.poisonContact = false;
+    this.poisonTickTimer = 0;
     this.speed = 1;
+    this.controlMode = DEFAULT_CONTROL_MODE;
+    this.idleTicks = 0;
+    this.manualInput = { left: false, right: false, jump: false };
+    this.injectedManual = null;
+    this.heldKeys.clear();
+    this.joystickDir = 0;
+    this.pointerJump = false;
+    this.manualControl.setInput(null);
+    this.updateControlHud();
     this.lootServed = 0;
     this.bankedSource = 0;
+    this.tutorialStep = 'move';
+    this.tutorialStepAt = 0;
+    this.tutorialSteps = 0;
+    this.dodgedHeavyBites = 0;
+    this.airHits = 0;
+    this.comboCount = 0;
+    this.jumpHintShown = false;
+    this.inputKind =
+      typeof navigator !== 'undefined' &&
+      (navigator.maxTouchPoints > 0 || window.matchMedia('(pointer: coarse)').matches || window.innerWidth <= 760)
+        ? 'touch'
+        : 'keyboard';
     this.shieldHp = 0;
     this.waveLooted[0] = false;
     this.waveLooted[1] = false;
     this.waveLooted[2] = false;
     this.waveOf.clear();
     this.lootProgress.textContent = '战利品 0/3';
-    this.scene.setTheme(stage.theme, stage.length, stage.hurdleX);
+    this.scene.setTheme(stage.theme, stage.length, stage.hurdleX, stage.platforms ?? []);
     this.pauseCover.hidden = true;
     this.updateAutoBar();
 
     this.p = {
       x: 0.5,
       y: 0,
+      groundY: 0,
       vx: 0,
       vy: 0,
       facing: 1,
@@ -522,6 +626,9 @@ export class StageBattleArena {
         phase: 1,
         moveState: { moveId: null, phase: 'idle', ticks: 0, cooldown: {} },
         moveDef: null,
+        airborne: false,
+        invincible: false,
+        stunTicks: 0,
       };
     });
 
@@ -541,7 +648,7 @@ export class StageBattleArena {
     this.targetPanel.hidden = true;
 
     if (showTutorial && stage.number === 1 && !this.tutorialDoneOnce) {
-      this.setTutorialStep('advance');
+      this.setTutorialStep('move');
     } else if (stage.number === 1) {
       this.finishTutorial();
     } else {
@@ -553,9 +660,11 @@ export class StageBattleArena {
   }
 
   private setTutorialStep(step: TutorialStep): void {
+    if (this.tutorialStep !== step && step !== 'done') this.tutorialSteps = Math.min(5, this.tutorialSteps + 1);
     this.tutorialStep = step;
     this.tutorialStepAt = this.elapsed;
     if (step === 'done') {
+      this.tutorialSteps = Math.max(this.tutorialSteps, 5);
       this.spotlightMask.hidden = true;
       this.focusCard.hidden = true;
       this.tutorialDoneOnce = true;
@@ -572,26 +681,34 @@ export class StageBattleArena {
       this.focusKeysWrap.append(node);
     };
 
-    if (step === 'advance') {
-      this.focusStepBadge.textContent = '观察 1 / 4 · 推进';
-      this.focusTitle.textContent = '它自己在打';
-      chip('看', '看血条，也看小鸡');
-      this.focusDesc.textContent = '小鸡会自动向前推进，你只需要观察。';
+    const touch = this.inputKind === 'touch';
+    const moveChip = (): void => chip(touch ? '杆' : 'A/D', touch ? '拖动摇杆左右移动' : '按住 A / D 或 ← / → 移动');
+    const jumpChip = (): void => chip(touch ? '跳' : '空格', touch ? '点右下跳跃键' : '空格 / W / ↑ 跳跃');
+    if (step === 'move') {
+      this.focusStepBadge.textContent = '操作 1 / 5 · 移动';
+      this.focusTitle.textContent = '先走起来';
+      moveChip();
+      this.focusDesc.textContent = touch ? '拖动左下摇杆往外走；AI 仍会帮你攻击。' : '按住 A / D 或方向键向前走；AI 仍会帮你攻击。';
     } else if (step === 'jump') {
-      this.focusStepBadge.textContent = '观察 2 / 4 · 越障';
-      this.focusTitle.textContent = '沟会自动跳';
-      chip('跳', 'AI 判断落点');
-      this.focusDesc.textContent = '遇到沟或木桩，AI 会自己起跳。';
-    } else if (step === 'guard') {
-      this.focusStepBadge.textContent = '观察 3 / 4 · 防御';
-      this.focusTitle.textContent = '危险会举盾';
-      chip('盾', '敌人起手就举盾');
-      this.focusDesc.textContent = '敌人起手时，AI 会举盾减伤。';
+      this.focusStepBadge.textContent = '操作 2 / 5 · 跳跃';
+      this.focusTitle.textContent = '跳过木桩';
+      jumpChip();
+      this.focusDesc.textContent = '木桩挡路了，按跳跃越过它。';
+    } else if (step === 'attack') {
+      this.focusStepBadge.textContent = '操作 3 / 5 · 观察';
+      this.focusTitle.textContent = '它会自己打';
+      chip('看', '攻击、爆发、举盾仍由 AI 负责');
+      this.focusDesc.textContent = '你只管移动和跳跃，靠近敌人后它会自动出手。';
+    } else if (step === 'dodge') {
+      this.focusStepBadge.textContent = '操作 4 / 5 · 闪避';
+      this.focusTitle.textContent = '红圈时跳开';
+      chip('跳', '看到地面红圈就跳');
+      this.focusDesc.textContent = 'BOSS 前摇会亮红圈；按跳跃躲开，别硬吃。';
     } else if (step === 'loot') {
-      this.focusStepBadge.textContent = '观察 4 / 4 · 战利品';
+      this.focusStepBadge.textContent = '操作 5 / 5 · 战利品';
       this.focusTitle.textContent = '打完挑零件';
-      chip('选', '三选一，鼠标点选');
-      this.focusDesc.textContent = '战斗结束，从三件掉落里选一件。';
+      chip('选', '鼠标点选 1 项');
+      this.focusDesc.textContent = '战斗结束，从战利品里选 1 项。';
     }
   }
 
@@ -609,7 +726,17 @@ export class StageBattleArena {
   private updateAutoBar(): void {
     if (!this.autoStatus) return;
     const label = this.autoStatus.querySelector<HTMLElement>('.auto-state-label');
-    if (label) label.textContent = this.lootPaused ? '等待选择战利品' : this.paused ? '已暂停' : '自动推进中';
+    if (label) {
+      label.textContent = this.lootPaused
+        ? '等待选择战利品'
+        : this.paused
+          ? '已暂停'
+          : this.controlMode === 'auto'
+            ? '全自动推进中'
+            : shouldAutoTakeover(this.idleTicks)
+              ? 'AI 接管中'
+              : '手动操控中';
+    }
     this.autoStatus.classList.toggle('paused', this.paused);
     for (const b of this.speedButtons) {
       b.classList.toggle('active', Number(b.dataset.speed) === this.speed);
@@ -645,6 +772,36 @@ export class StageBattleArena {
     } else if (code === 'Digit2' || code === 'Numpad2') {
       ev.preventDefault();
       this.setSpeed(2);
+    } else if (
+      code === 'KeyA' ||
+      code === 'KeyD' ||
+      code === 'ArrowLeft' ||
+      code === 'ArrowRight' ||
+      code === 'Space' ||
+      code === 'KeyW' ||
+      code === 'ArrowUp'
+    ) {
+      ev.preventDefault();
+      this.heldKeys.add(code);
+      this.inputKind = 'keyboard';
+      this.refreshManualInput();
+    }
+  };
+
+  private onKeyUp = (ev: KeyboardEvent): void => {
+    if (!this.active) return;
+    const code = ev.code;
+    if (
+      code === 'KeyA' ||
+      code === 'KeyD' ||
+      code === 'ArrowLeft' ||
+      code === 'ArrowRight' ||
+      code === 'Space' ||
+      code === 'KeyW' ||
+      code === 'ArrowUp'
+    ) {
+      this.heldKeys.delete(code);
+      this.refreshManualInput();
     }
   };
 
@@ -659,6 +816,68 @@ export class StageBattleArena {
     void this.aiActionEl.offsetWidth;
     this.aiActionEl.classList.add('show');
     this.aiActionTimer = 1.2;
+  }
+
+  private addHazardZone(x: number, radius: number, dps: number, durationTicks: number, armed: boolean): void {
+    const zone = new HazardZone3D({ x, radius, dps });
+    this.scene.attach(zone.group);
+    this.hazards.push({
+      zone,
+      armed,
+      remaining: Math.max(0.1, durationTicks / 30),
+    });
+  }
+
+  private updateHazards(dt: number): void {
+    let inPoison = false;
+    let poisonDps = 0;
+    const keep: ActiveHazard[] = [];
+    for (const hazard of this.hazards) {
+      const z = hazard.zone.data;
+      if (!hazard.armed && Math.abs(this.p.x - z.x) <= z.radius + 6.5) hazard.armed = true;
+      if (hazard.armed) hazard.remaining -= dt;
+      if (hazard.remaining <= 0) {
+        this.scene.detach(hazard.zone.group);
+        hazard.zone.dispose();
+        continue;
+      }
+      hazard.zone.update(dt);
+      if (hazard.armed && Math.abs(this.p.x - z.x) <= z.radius && this.p.y <= 0.22) {
+        inPoison = true;
+        poisonDps = Math.max(poisonDps, z.dps);
+      }
+      keep.push(hazard);
+    }
+    this.hazards = keep;
+
+    this.poisonContact = inPoison;
+    if (inPoison) {
+      this.p.hp = Math.max(0, this.p.hp - poisonDps * dt);
+      this.poisonTickTimer += dt;
+      if (this.poisonTickTimer >= 1) {
+        this.poisonTickTimer = 0;
+        this.spawnCallout(this.playerModel, `中毒 -${Math.ceil(poisonDps)}`, 'poison');
+      }
+      this.poisonBadge.textContent = `中毒 -${Math.ceil(poisonDps)}/s`;
+    } else {
+      this.poisonTickTimer = 0;
+    }
+    this.poisonBadge.hidden = !inPoison;
+  }
+
+  private isGrounded(): boolean {
+    return this.p.y <= this.p.groundY + 0.02;
+  }
+
+  private platformSupportAt(x: number, fromY: number): number {
+    let support = 0;
+    for (const platform of this.stage.platforms ?? []) {
+      const width = platform.width ?? 3.4;
+      if (Math.abs(x - platform.x) > width / 2) continue;
+      if (platform.height > fromY + 0.06) continue;
+      support = Math.max(support, platform.height);
+    }
+    return support;
   }
 
   private buildPilotState(): PilotState {
@@ -688,10 +907,16 @@ export class StageBattleArena {
           telegraph,
         };
       });
-    const hazard =
+    let hazard: PilotState['hazard'] =
       this.hasHurdle && this.p.x < this.hurdleX + 0.9
         ? { x: this.hurdleX, kind: 'hurdle' as const }
         : null;
+    if (this.stage.theme === 'sky' && this.isGrounded()) {
+      const climb = (this.stage.platforms ?? []).find(
+        (p) => p.height > 0.5 && p.x > this.p.x && p.x - this.p.x <= 1.35,
+      );
+      if (climb) hazard = { x: climb.x - 1.0, kind: 'hurdle' as const };
+    }
     const boss = this.enemies.find((en) => en.def.isBoss && en.alive);
     let threat: PilotThreat | undefined;
     if (boss && boss.moveState.phase === 'telegraph' && boss.moveDef) {
@@ -711,7 +936,7 @@ export class StageBattleArena {
       x: this.p.x,
       y: this.p.y,
       vx: this.p.vx,
-      onGround: this.p.y <= 0.02,
+      onGround: this.isGrounded(),
       hp: this.p.hp,
       maxHp: this.p.maxHp,
       goalX: this.stage.length,
@@ -730,13 +955,16 @@ export class StageBattleArena {
       },
       tick: this.pilotTick,
       threat,
+      hazards: this.hazards
+        .filter((h) => h.armed && h.remaining > 0)
+        .map((h) => ({ x: h.zone.data.x, radius: h.zone.data.radius, dps: h.zone.data.dps })),
       canJump: true,
     };
   }
 
   private applyPilot(input: PilotInput): void {
     const prev = this.prevPilot;
-    const wasGrounded = this.p.y <= 0.02;
+    const wasGrounded = this.isGrounded();
 
     if (input.jump && !prev.jump) {
       this.tryPlayerJump();
@@ -787,13 +1015,18 @@ export class StageBattleArena {
 
   private tryPlayerJump(): void {
     const traits = this.playerStats.traits;
-    const grounded = this.p.y <= 0.02;
+    const grounded = this.isGrounded();
     if (grounded) {
-      if (this.tutorialStep === 'advance') this.setTutorialStep('jump');
+      if (this.tutorialStep === 'move' || this.tutorialStep === 'jump') this.setTutorialStep('attack');
+      if (!this.playerStats.flags.canJump && !this.jumpHintShown) {
+        this.jumpHintShown = true;
+        this.spawnCallout(this.playerModel, '没有弹簧腿 · 基础小跳', 'dim');
+      }
       let impulse = 7.2;
       if (traits.includes('super_jump')) impulse = 10.8;
       else if (traits.includes('jump')) impulse = 9.2;
       if (traits.includes('lightweight')) impulse += 1.0;
+      if (this.stage.theme === 'sky') impulse += 1.6;
       this.p.vy = impulse;
       this.p.jumpedInStep = true;
       if (traits.includes('jump')) {
@@ -879,6 +1112,7 @@ export class StageBattleArena {
 
   private tryPlayerSpecial(): void {
     if (this.p.specialCooldown > 0) return;
+    this.comboCount += 1;
     const st = this.playerStats;
     if (st.traits.includes('rocket_headbutt')) {
       this.p.specialCooldown = 2.5;
@@ -924,6 +1158,10 @@ export class StageBattleArena {
     rawDmg: number,
     opts: { canHitAir: boolean; melee: boolean; forcePierce?: boolean; knockback?: number },
   ): void {
+    if (en.invincible) {
+      this.spawnCallout(en.model, '变身无敌', 'dim');
+      return;
+    }
     const st = this.playerStats;
     const pierce = opts.forcePierce || st.traits.includes('armor_pierce');
     const exposed =
@@ -942,6 +1180,7 @@ export class StageBattleArena {
 
     const finalDmg = Math.max(2, Math.round(dmg));
     en.hp = Math.max(0, en.hp - finalDmg);
+    if (en.def.isBoss && (this.p.y > 0.45 || en.y > 0.45)) this.airHits += 1;
     en.model.hit(performance.now() / 1000);
     this.scene.shake(performance.now(), crit ? 0.08 : 0.04);
 
@@ -1149,8 +1388,17 @@ export class StageBattleArena {
       if (this.aiActionTimer === 0) this.aiActionEl.hidden = true;
     }
 
-    // ---- 0. autoPilot 接管输入 ----
-    this.pilot = autoPilot(this.buildPilotState());
+    // ---- 0. 持续伤害地形 + 手动/自动输入 ----
+    this.updateHazards(dt);
+    this.updateManualState();
+    const context = this.buildPilotState();
+    if (this.controlMode === 'manual' && !shouldAutoTakeover(this.idleTicks)) {
+      this.manualControl.setInput(this.manualInput);
+      this.control = this.manualControl;
+    } else {
+      this.control = this.autoControl;
+    }
+    this.pilot = this.control.sample(context);
     this.applyPilot(this.pilot);
 
     // ---- 1. 玩家水平移动 & 矮木桩障碍碰撞 ----
@@ -1194,12 +1442,14 @@ export class StageBattleArena {
 
     this.p.x = nextX;
 
-    // 垂直物理与滞空滑翔
+    // 垂直物理、浮岛平台与滞空滑翔
     const gliding = holdJump && this.p.vy < 0 && this.p.y > 0.25 && this.playerStats.flags.canGlide;
     this.p.vy += (gliding ? GRAVITY * 0.22 : GRAVITY) * dt;
     this.p.y += this.p.vy * dt;
-    if (this.p.y <= 0) {
-      if (prevY > 0.9 && this.playerStats.traits.includes('land_shock')) {
+    const support = this.platformSupportAt(this.p.x, Math.max(prevY, this.p.y));
+    const landingY = this.p.vy <= 0 ? support : 0;
+    if (this.p.y <= landingY && prevY >= landingY - 0.08) {
+      if (prevY > landingY + 0.9 && this.playerStats.traits.includes('land_shock')) {
         for (const en of this.enemies) {
           if (en.alive && Math.abs(en.x - this.p.x) <= 2.6 && en.y <= 0.4) {
             this.damageEnemy(en, Math.max(4, Math.round(this.playerStats.atk * 0.75)), { canHitAir: false, melee: false, knockback: 1.0 });
@@ -1207,13 +1457,18 @@ export class StageBattleArena {
         }
         this.spawnCallout(this.playerModel, '震荡落地！', 'accent');
       }
-      this.p.y = 0;
+      this.p.y = landingY;
       this.p.vy = 0;
+      this.p.groundY = landingY;
+    } else if (this.isGrounded() && support < this.p.groundY - 0.01) {
+      // 走出平台边缘，开始下落
+      this.p.groundY = 0;
     }
 
-    // ---- 2. 观察式教学：按推进/越障/掉落自动切步 ----
-    if (this.tutorialStep === 'jump' && this.elapsed - this.tutorialStepAt >= 2.2) {
-      this.setTutorialStep('guard');
+    // ---- 2. 操作教学：移动 → 跳跃 → 观察战斗 → 红圈闪避 → 战利品 ----
+    if (this.tutorialStep === 'move' && this.p.x > 2.2) this.setTutorialStep('jump');
+    if (this.tutorialStep === 'attack' && this.elapsed - this.tutorialStepAt >= 2.2) {
+      this.setTutorialStep('dodge');
     }
 
     // ---- 3. 玩家被动（回血、特斯拉电尾）与状态冷却 ----
@@ -1268,7 +1523,17 @@ export class StageBattleArena {
     if ((!boss || !boss.alive) && this.p.x >= this.stage.length - 0.8) {
       this.finished = true;
       this.cleanupFx();
-      const stars = this.starsForClear();
+      const stars = rateStars(this.stage.id, {
+        cleared: true,
+        hpRatio: this.p.hp / Math.max(1, this.p.maxHp),
+        seconds: this.elapsed,
+        tutorialSteps: this.tutorialSteps,
+        dodgedHeavyBites: this.dodgedHeavyBites,
+        airHits: this.airHits,
+        comboCount: this.comboCount,
+        mechPartCount: this.mechPartCount,
+        maxPartLevel: this.maxPartLevel,
+      });
       const outcome = this.cb.onStageClear(this.elapsed, stars, this.bankedSource);
       this.showVictory(stars, outcome);
     } else if (this.p.hp <= 0) {
@@ -1302,7 +1567,7 @@ export class StageBattleArena {
       const baseSpd = 1.2 + (en.def.spd / 100) * 1.5;
       const spd = baseSpd * (en.slowTime > 0 ? 0.55 : 1);
       const stopDist = en.def.isBoss ? 2.2 : 1.65;
-      const bossBusy = en.def.isBoss && en.moveState.phase !== 'idle';
+      const bossBusy = en.def.isBoss && (en.moveState.phase !== 'idle' || en.stunTicks > 0);
       en.vx = !bossBusy && dist > stopDist ? dir * spd : 0;
 
       // 跳跃型青蛙（非 BOSS）
@@ -1318,9 +1583,13 @@ export class StageBattleArena {
 
       const prevY = en.y;
       const flyer = en.def.aiStyle === 'flyer' || en.def.kind === 'boss_eagle_king';
-      if (flyer) {
+      if (en.def.kind === 'boss_eagle_king') {
         en.vy = 0;
-        en.y = (en.def.kind === 'boss_eagle_king' ? 0.6 : 0.82) + Math.sin(performance.now() / 420 + en.x) * 0.1;
+        const target = en.airborne ? 2.3 : 0.6;
+        en.y += (target - en.y) * Math.min(1, dt * 8);
+      } else if (flyer) {
+        en.vy = 0;
+        en.y = 0.82 + Math.sin(performance.now() / 420 + en.x) * 0.1;
       } else {
         en.vy += GRAVITY * dt;
       }
@@ -1369,6 +1638,16 @@ export class StageBattleArena {
   /** 每 2 个 60Hz step 推进一次 30Hz BOSS 招式状态机。 */
   private updateBossMove(en: ActiveEnemy): void {
     if (this.bossTick % 2 !== 0) return;
+    if (en.stunTicks > 0) {
+      en.stunTicks -= 1;
+      this.bossTellLabel.textContent = '撞停 · 晕眩！';
+      this.bossTellLabel.hidden = false;
+      this.positionBossTell(en);
+      en.model.setExposed(true);
+      this.bossFx.clear();
+      if (en.stunTicks === 0) en.model.setExposed(false);
+      return;
+    }
     const moveSet = this.stage.bossMoves;
     if (moveSet.length === 0) return;
     const distance = Math.abs(this.p.x - en.x);
@@ -1378,19 +1657,43 @@ export class StageBattleArena {
       phase: en.phase,
       playerX: this.p.x,
       playerY: this.p.y,
-      onGround: this.p.y <= 0.02,
+      onGround: this.isGrounded(),
       distance,
+      globalTick: Math.floor(this.bossTick / 2),
       atk: en.def.atk,
       rng: () => this.bossRng.next(),
     };
-    const out = stepBossMove(en.moveState, input, moveSet);
+    const out = stepBossMove(en.moveState, input, moveSet, this.stage.bossPassive);
+    const wasAirborne = en.airborne;
+    en.airborne = out.airborne;
+    en.invincible = out.invincible;
     en.moveState = out.state;
     const now = this.elapsed * 1000;
+    if (en.def.kind === 'boss_eagle_king') {
+      if (en.airborne) {
+        en.model.setExposed(false);
+      } else if (wasAirborne) {
+        this.bossTellLabel.textContent = '落地硬直 · 破绽！';
+        this.bossTellLabel.hidden = false;
+        this.positionBossTell(en);
+        en.model.setExposed(true);
+      }
+    }
     const move = out.event?.moveId
       ? moveSet.find((item) => item.id === out.event?.moveId) ?? null
       : en.moveDef;
     if (move) en.moveDef = move;
 
+    if (out.event?.type === 'transform') {
+      en.phase = out.event.phase === 2 ? 2 : en.phase;
+      en.model.setPhase(2);
+      this.showBioFact('BOSS 变身', `${en.def.name}进入二阶段：变身期间无敌，闪白结束后再输出！`);
+      this.spawnCallout(en.model, '变身无敌！', 'combo');
+      this.bossFx.active(now);
+      this.scene.shake(performance.now(), 0.08);
+      this.bossTellLabel.hidden = true;
+      return;
+    }
     if (out.event?.type === 'telegraph' && move) {
       this.showBossTelegraph(en, move, now);
       return;
@@ -1400,11 +1703,22 @@ export class StageBattleArena {
       this.scene.shake(now, 0.07);
       this.bossTellLabel.hidden = true;
       en.lunge = (this.p.x >= en.x ? 1 : -1) * 0.28;
+      if (move.id === 'croc.deathroll' && !out.hit) this.dodgedHeavyBites += 1;
       if (out.hit) {
         if (move.projectileSpeed !== undefined) {
           this.spawnBossProjectile(en, move, out.hit.damage, out.hit.tag);
         } else {
           this.applyBossHit(en, move, out.hit.damage, out.hit.tag);
+        }
+        if (move.createsHazard) {
+          const ratio = move.createsHazard.dpsRatio;
+          this.addHazardZone(
+            this.p.x,
+            move.createsHazard.radius,
+            Math.max(1, Math.round(this.p.maxHp * ratio)),
+            move.createsHazard.ticks,
+            true,
+          );
         }
       } else {
         this.spawnCallout(this.playerModel, '躲开了！', 'accent');
@@ -1441,13 +1755,9 @@ export class StageBattleArena {
     this.bossTellLabel.textContent = `蓄力 · ${move.name.zh}`;
     this.bossTellLabel.hidden = false;
     this.positionBossTell(en);
-    // A 的 eagle.dive 数据当前 tell='line'，但视觉需求是俯冲落点红圈；
-    // 先按用户指定做圆形落点，并在汇报中标注这条数据差异。
-    const tell = move.id === 'eagle.dive' ? 'circle' : move.tell;
-    if (tell === 'circle') {
-      const radius = move.id === 'eagle.dive' ? Math.max(2.8, move.radius ?? 0) : move.radius ?? 2.6;
-      this.bossFx.showCircle(this.p.x, 0, radius, duration, now);
-    } else if (tell === 'line') {
+    if (move.tell === 'circle') {
+      this.bossFx.showCircle(this.p.x, 0, move.radius ?? 2.6, duration, now);
+    } else if (move.tell === 'line') {
       const dir = this.p.x >= en.x ? 1 : -1;
       const angle = dir > 0 ? 0 : Math.PI;
       const length = move.id === 'croc.deathroll' ? 4.5 : Math.min(12, Math.max(3.2, Math.abs(this.p.x - en.x) + 2.2));
@@ -1479,6 +1789,7 @@ export class StageBattleArena {
     if (guarded) {
       this.spawnCallout(this.playerModel, '盾牌减伤！', 'accent');
       this.scene.shake(performance.now(), 0.03);
+      if (move.blockStunTicks) en.stunTicks = move.blockStunTicks;
     }
     void move;
   }
@@ -1579,7 +1890,8 @@ export class StageBattleArena {
     const pct = Math.max(0, Math.min(100, (this.p.hp / Math.max(1, this.p.maxHp)) * 100));
     this.playerHpFill.style.width = `${pct}%`;
     const shield = this.shieldHp > 0 ? ` · 盾 ${Math.ceil(this.shieldHp)}` : '';
-    this.playerHpText.textContent = `${Math.ceil(this.p.hp)} / ${this.p.maxHp}${shield}`;
+    const high = this.p.groundY > 0.5 ? ' · 高台' : '';
+    this.playerHpText.textContent = `${Math.ceil(this.p.hp)} / ${this.p.maxHp}${shield}${high}`;
   }
 
   private updateTargetBar(): void {
@@ -1591,7 +1903,7 @@ export class StageBattleArena {
     this.targetPanel.hidden = false;
     this.targetPanel.classList.toggle('boss', target.def.isBoss);
     this.targetNameEl.textContent = target.def.isBoss ? `BOSS · ${target.def.name}` : target.def.name;
-    this.targetBioEl.textContent = `${target.def.bioTag}${target.phase === 2 ? ' · 二阶段' : ''}`;
+    this.targetBioEl.textContent = `${target.def.bioTag}${target.phase === 2 ? ' · 二阶段' : ''}${target.airborne ? ' · 升空盘旋' : ''}`;
     const pct = Math.max(0, Math.min(100, (target.hp / Math.max(1, target.maxHp)) * 100));
     this.targetHpFill.style.width = `${pct}%`;
     this.targetHpText.textContent = `${Math.ceil(target.hp)} / ${target.maxHp}`;
@@ -1637,9 +1949,18 @@ export class StageBattleArena {
     });
   }
 
-  private starsForClear(): number {
-    const ratio = this.p.hp / Math.max(1, this.p.maxHp);
-    return ratio >= 0.6 ? 3 : ratio >= 0.25 ? 2 : 1;
+  private threeStarCondition(): string {
+    switch (this.stage.number) {
+      case 1: return '完成 5 步操作教学且 90s 内通关';
+      case 2: return '85s 内通关';
+      case 3: return '至少躲开 2 次死亡翻滚';
+      case 4: return '至少 5 次对空命中';
+      case 5: return '触发至少 1 次特殊组合';
+      case 6: return '95s 内通关';
+      case 7: return '装备至少 2 件机械件';
+      case 8: return '最高零件等级 3 或触发特殊组合';
+      default: return '完成本关专属挑战';
+    }
   }
 
   private showVictory(
@@ -1652,6 +1973,7 @@ export class StageBattleArena {
     this.resultStats.replaceChildren();
     this.addStat('通关用时', `${this.elapsed.toFixed(1)}s`);
     this.addStat('星级', '★'.repeat(stars) + '☆'.repeat(3 - stars));
+    this.addStat('三星条件', this.threeStarCondition(), 'note');
     this.addStat('剩余生命', `${Math.ceil(this.p.hp)} HP`);
     this.addStat('源质总计', `+${outcome.sourceDelta}`, 'source');
     this.addStat(outcome.firstClear ? '首通源质' : '重复通关', `+${outcome.baseSource}`, 'source');
@@ -1675,7 +1997,7 @@ export class StageBattleArena {
     this.resultModal.hidden = false;
   }
 
-  private addStat(label: string, value: string, tone?: 'source' | 'bad'): void {
+  private addStat(label: string, value: string, tone?: 'source' | 'bad' | 'note'): void {
     const box = el('div', `result-stat${tone ? ` ${tone}` : ''}`);
     box.append(el('span', '', label), el('b', '', value));
     this.resultStats.append(box);
@@ -1696,6 +2018,132 @@ export class StageBattleArena {
     this.beams = [];
   }
 
+  /* ==========================================================================
+   * 输入：默认手动移动/跳跃；4s 无输入 AI 接管；攻击/技能/举盾始终 AI
+   * ========================================================================== */
+  setControlSource(source: ControlSource): void {
+    this.control = source;
+  }
+
+  setControlMode(mode: 'auto' | 'manual'): void {
+    this.controlMode = mode;
+    this.idleTicks = 0;
+    if (mode === 'auto') this.manualControl.setInput(null);
+    this.updateControlHud();
+  }
+
+  /** 外部注入玩家输入（只合并 left/right/jump）；null = 无外部输入。 */
+  setManualInput(frame: ManualInput | null): void {
+    this.injectedManual = frame;
+    this.refreshManualInput();
+  }
+
+  private toggleControlMode(): void {
+    this.setControlMode(this.controlMode === 'manual' ? 'auto' : 'manual');
+    this.spawnCallout(this.playerModel, this.controlMode === 'manual' ? '手动模式' : '全自动模式', 'accent');
+  }
+
+  private updateControlHud(): void {
+    this.controlModeEl.textContent = this.controlMode === 'manual' ? '手动' : '全自动';
+    this.touchControls.hidden = this.controlMode !== 'manual';
+    const label = this.autoStatus.querySelector('.auto-state-label');
+    if (label) {
+      label.textContent =
+        this.controlMode === 'auto'
+          ? '全自动推进中'
+          : shouldAutoTakeover(this.idleTicks)
+            ? 'AI 接管中'
+            : '手动操控中';
+    }
+  }
+
+  private refreshManualInput(): void {
+    const held = this.heldKeys;
+    const keyLeft = held.has('KeyA') || held.has('ArrowLeft');
+    const keyRight = held.has('KeyD') || held.has('ArrowRight');
+    const keyJump = held.has('Space') || held.has('KeyW') || held.has('ArrowUp');
+    const inject = this.injectedManual;
+    this.manualInput = {
+      left: keyLeft || this.joystickDir < 0 || inject?.left === true,
+      right: keyRight || this.joystickDir > 0 || inject?.right === true,
+      jump: keyJump || this.pointerJump || inject?.jump === true,
+    };
+    if (this.manualInput.left || this.manualInput.right || this.manualInput.jump) {
+      this.idleTicks = 0;
+      if (this.controlMode === 'manual') this.updateControlHud();
+    }
+  }
+
+  private updateManualState(): void {
+    if (this.controlMode === 'auto') {
+      this.idleTicks = 0;
+      return;
+    }
+    const active = this.manualInput.left || this.manualInput.right || this.manualInput.jump;
+    const before = shouldAutoTakeover(this.idleTicks);
+    if (active) this.idleTicks = 0;
+    else this.idleTicks += 0.5;
+    const after = shouldAutoTakeover(this.idleTicks);
+    if (before !== after) this.updateControlHud();
+  }
+
+  private setupVirtualControls(joystick: HTMLElement, jumpPad: HTMLButtonElement): void {
+    let pointerId: number | null = null;
+    const updateStick = (clientX: number): void => {
+      const rect = joystick.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const dx = clientX - cx;
+      const max = rect.width * 0.34;
+      const clamped = Math.max(-max, Math.min(max, dx));
+      this.joystickKnob.style.transform = `translate(${clamped}px, 0)`;
+      this.joystickDir = Math.abs(dx) < 8 ? 0 : dx < 0 ? -1 : 1;
+      this.refreshManualInput();
+    };
+    joystick.addEventListener('pointerdown', (ev) => {
+      ev.preventDefault();
+      this.inputKind = 'touch';
+      pointerId = ev.pointerId;
+      joystick.setPointerCapture(ev.pointerId);
+      joystick.classList.add('active');
+      updateStick(ev.clientX);
+    });
+    joystick.addEventListener('pointermove', (ev) => {
+      if (pointerId !== ev.pointerId) return;
+      ev.preventDefault();
+      updateStick(ev.clientX);
+    });
+    const release = (ev: PointerEvent): void => {
+      if (pointerId !== ev.pointerId) return;
+      pointerId = null;
+      joystick.classList.remove('active');
+      this.joystickKnob.style.transform = 'translate(0, 0)';
+      this.joystickDir = 0;
+      this.refreshManualInput();
+    };
+    joystick.addEventListener('pointerup', release);
+    joystick.addEventListener('pointercancel', release);
+
+    const jumpDown = (ev: PointerEvent): void => {
+      ev.preventDefault();
+      this.inputKind = 'touch';
+      jumpPad.setPointerCapture(ev.pointerId);
+      this.pointerJump = true;
+      jumpPad.classList.add('active');
+      this.refreshManualInput();
+    };
+    const jumpUp = (): void => {
+      this.pointerJump = false;
+      jumpPad.classList.remove('active');
+      this.refreshManualInput();
+    };
+    jumpPad.addEventListener('pointerdown', jumpDown);
+    jumpPad.addEventListener('pointerup', jumpUp);
+    jumpPad.addEventListener('pointercancel', jumpUp);
+    jumpPad.addEventListener('pointerleave', (ev) => {
+      if (ev.buttons === 0) jumpUp();
+    });
+  }
+
   stop(): void {
     this.active = false;
     this.paused = false;
@@ -1704,6 +2152,11 @@ export class StageBattleArena {
     this.finished = false;
     this.accumulator = 0;
     this.cleanupFx();
+    for (const h of this.hazards) {
+      this.scene.detach(h.zone.group);
+      h.zone.dispose();
+    }
+    this.hazards = [];
     for (const en of this.enemies) {
       this.scene.detach(en.model.root);
       this.scene.detach(en.model.shadow);
@@ -1730,6 +2183,7 @@ export class StageBattleArena {
 
   dispose(): void {
     window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
     this.stop();
   }
 }
