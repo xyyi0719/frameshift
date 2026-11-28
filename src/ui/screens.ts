@@ -80,7 +80,7 @@ export class TitleScreen {
     const sub = el(
       'p',
       'title-tagline',
-      '从单细胞生物到机械改造怪——装上其他动物与机械的零件，用键盘跃入 2.5D 立体战场！',
+      '从单细胞生物到机械改造怪——装上其他动物与机械的零件，看它自己冲进 2.5D 立体战场！',
     );
     hero.append(topBadge, heading, eng, sub);
 
@@ -99,7 +99,7 @@ export class TitleScreen {
 
     actions.append(startBtn, selectBtn, resetBtn);
 
-    this.statusEl = el('div', 'title-status', '按 F3 可随时查看性能 · 电脑端键盘游玩');
+    this.statusEl = el('div', 'title-status', '按 F3 查看性能 · 进入关卡后自动战斗，不用碰键盘');
     this.el.append(hero, actions, this.statusEl);
     host.appendChild(this.el);
   }

@@ -119,6 +119,7 @@ export class App {
   private ownedIds = new Set<string>();
   private sandboxMode = false;
   private stage1Cleared = false;
+  private lootSeed = 0x51c4b1;
   private stats: CreatureStats;
   private lastFrame = performance.now();
   private raf = 0;
@@ -302,6 +303,7 @@ export class App {
   }
 
   private enterStage1(withBanner = true): void {
+    this.lootSeed = 0x51c4b1;
     const banner = withBanner
       ? { title: 'STAGE 01 · 微光池畔', subtitle: '从单细胞开始进化 · 击败关底 BOSS 夺取技能', holdMs: 650 }
       : undefined;
@@ -350,7 +352,8 @@ export class App {
     onPicked: (nextStats: CreatureStats) => void,
   ): void {
     const pool = encounter.dropPool ?? [];
-    const seed = (Date.now() ^ (encounter.spawnX * 2654435)) >>> 0;
+    const seed = (this.lootSeed ^ Math.round(encounter.spawnX * 1000)) >>> 0;
+    this.lootSeed = (Math.imul(this.lootSeed, 1664525) + 1013904223) >>> 0;
     const options = rollThreeRewards(pool, this.creature, seed, encounter.isBoss);
     this.rewardModal.open(encounter.name, encounter.isBoss ? 3 : 1, options, (pickedDef) => {
       this.ownedIds.add(pickedDef.id);
@@ -392,7 +395,7 @@ export class App {
   private buildCatalogDrawer(): HTMLElement {
     const box = el('aside', 'catalog-drawer');
     const head = el('div', 'catalog-head');
-    head.append(el('span', 'catalog-title', '🧬 第 1 关生物演化与掉落图鉴'));
+    head.append(el('span', 'catalog-title', '第 1 关生物演化与掉落图鉴'));
     const close = el('button', 'catalog-close', '收起');
     close.type = 'button';
     close.addEventListener('click', () => this.toggleCatalog());

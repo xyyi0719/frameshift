@@ -2,8 +2,7 @@
  * 第 1 关 · 全屏 2.5D 横版 3D 推进关卡（P-035 ~ P-038）
  * ---------------------------------------------------------------
  * 核心体验：
- *   1. 聚焦式分步教学 + 实体 3D 立体机械键帽（按下实时下陷高亮）：
- *        Step 0: [A][D] 移动 → Step 1: [Space] 跳过木桩 → Step 2: [J] 击败单细胞变形虫 → Step 3: [K] 特性冲刺
+ *   1. autoPilot 全自动推进；观察式教学只解释"它会自己做什么"（推进 / 越障 / 举盾 / 三选一）。
  *   2. 敌人层次：先单细胞生物小怪（变形虫/草履虫）→ 再菜园小动物（小刺猬/小青蛙）→ 关底大怪 BOSS（巨型弹跳青蛙王）
  *   3. 右上角实时终点小地图：清晰显示玩家位置、每个小怪点、BOSS 图标与终点旗帜距离！
  *   4. 击败阶段小怪群与关底 BOSS 时弹出「随机三选一」盲盒零件，选完原地发光变身继续推进！
@@ -15,6 +14,9 @@ import {
   STAGE1_HURDLE_X,
   STAGE1_LENGTH,
   type CreatureStats,
+  autoPilot,
+  type PilotInput,
+  type PilotState,
   type StageEncounter,
 } from '../core';
 import type { ChickModel } from '../render3d/chick';
@@ -23,7 +25,7 @@ import type { SceneView } from '../render3d/scene';
 import { el } from './dom';
 import { t } from './strings';
 
-type TutorialStep = 'move' | 'jump' | 'attack' | 'special' | 'done';
+type TutorialStep = 'advance' | 'jump' | 'guard' | 'loot' | 'done';
 
 interface ActiveEnemy {
   readonly def: StageEncounter;
@@ -106,16 +108,25 @@ export interface StageBattleCallbacks {
   onRetry: () => void;
 }
 
+/** UI 层确定性 RNG：只用于暴击/闪避，固定种子，避免 Math.random。 */
+class PilotRng {
+  private s: number;
+  constructor(seed: number) {
+    this.s = seed >>> 0 || 1;
+  }
+  next(): number {
+    this.s ^= this.s << 13;
+    this.s >>>= 0;
+    this.s ^= this.s >>> 17;
+    this.s ^= this.s << 5;
+    this.s >>>= 0;
+    return this.s / 4294967296;
+  }
+}
+
 const ARENA_MIN_X = -1.5;
 const ARENA_MAX_X = STAGE1_LENGTH + 1.5;
 const GRAVITY = -22;
-
-function makeKeycap(label: string, sub?: string, wide = false): HTMLElement {
-  const cap = el('kbd', `keycap${wide ? ' wide' : ''}`);
-  cap.append(el('span', 'keycap-top', label));
-  if (sub) cap.append(el('span', 'keycap-sub', sub));
-  return cap;
-}
 
 export class StageBattleArena {
   readonly el: HTMLElement;
@@ -147,10 +158,13 @@ export class StageBattleArena {
   private readonly bioBannerTag: HTMLElement;
   private readonly bioBannerText: HTMLElement;
 
-  // 底部实时联动实体键盘条
-  private readonly keyStrip: HTMLElement;
-  private readonly hudCaps = new Map<string, HTMLElement>();
-  private readonly specialCapLabel: HTMLElement;
+  // 底部自动控制条 + AI 决策提示
+  private readonly autoBar: HTMLElement;
+  private readonly autoStatus: HTMLElement;
+  private readonly speedButtons: HTMLButtonElement[] = [];
+  private pauseBtn!: HTMLButtonElement;
+  private readonly pauseCover: HTMLElement;
+  private readonly aiActionEl: HTMLElement;
 
   private readonly floatLayer: HTMLElement;
   private readonly resultModal: HTMLElement;
@@ -160,17 +174,26 @@ export class StageBattleArena {
 
   private active = false;
   private paused = false;
+  private userPaused = false;
+  private lootPaused = false;
+  private lootIntroPending = false;
   private finished = false;
+  private speed: 1 | 2 = 1;
+  private accumulator = 0;
+  private pilotTick = 0;
+  private pilot: PilotInput = { right: false, left: false, jump: false, attack: false, special: false, defend: false };
+  private prevPilot: PilotInput = { right: false, left: false, jump: false, attack: false, special: false, defend: false };
+  private aiActionTimer = 0;
+  private rng = new PilotRng(0x51c4b1);
   private playerStats!: CreatureStats;
   private p!: PlayerState;
   private enemies: ActiveEnemy[] = [];
-  private tutorialStep: TutorialStep = 'move';
+  private tutorialStep: TutorialStep = 'advance';
   private tutorialDoneOnce = false;
-  private startAt = 0;
+  private tutorialStepAt = 0;
   private elapsed = 0;
   private bioBannerTimer = 0;
 
-  private readonly keys = new Set<string>();
   private projectiles: Projectile3D[] = [];
   private beams: BeamFx3D[] = [];
   private floats: FloatingTag[] = [];
@@ -191,7 +214,7 @@ export class StageBattleArena {
 
     const pBox = el('div', 'level-hp-card player');
     const pTop = el('div', 'battle-side-top');
-    pTop.append(el('span', 'battle-name', '🐤 你的小鸡'));
+    pTop.append(el('span', 'battle-name', '你的小鸡'));
     this.playerHpText = el('span', 'battle-hp-text', '30 / 30');
     pTop.append(this.playerHpText);
     const pTrack = el('div', 'battle-hp-track');
@@ -214,11 +237,11 @@ export class StageBattleArena {
     // 2. 右上角实时终点小地图（P-037）
     this.minimapEl = el('div', 'minimap-card');
     const mmHead = el('div', 'minimap-head');
-    mmHead.append(el('span', 'minimap-title', '🗺 第 1 关小地图'), el('span', 'minimap-flag-label', '🏁 终点 36m'));
+    mmHead.append(el('span', 'minimap-title', '第 1 关小地图'), el('span', 'minimap-flag-label', '终点 36m'));
     this.minimapTrack = el('div', 'minimap-track');
     const line = el('div', 'minimap-rail');
-    const finishMark = el('span', 'minimap-finish', '🏁');
-    this.minimapPlayerDot = el('span', 'minimap-player', '🐤');
+    const finishMark = el('span', 'minimap-finish', '终');
+    this.minimapPlayerDot = el('span', 'minimap-player', '鸡');
     this.minimapTrack.append(line, finishMark, this.minimapPlayerDot);
     this.minimapStatus = el('div', 'minimap-status', '距离终点 36m · 起点教学区');
     this.minimapEl.append(mmHead, this.minimapTrack, this.minimapStatus);
@@ -248,22 +271,31 @@ export class StageBattleArena {
     this.focusDesc = el('p', 'focus-desc', '');
     this.focusCard.append(fHead, this.focusTitle, this.focusKeysWrap, this.focusDesc);
 
-    // 5. 底部常驻实体立体键帽栏 + 撤退按钮
-    this.keyStrip = el('div', 'keycap-hud-bar');
-    const addHudKey = (codes: string[], label: string, actionText: string, wide = false): HTMLElement => {
-      const group = el('div', 'hud-key-group');
-      const cap = makeKeycap(label, undefined, wide);
-      for (const c of codes) this.hudCaps.set(c, cap);
-      const txt = el('span', 'hud-key-action', actionText);
-      group.append(cap, txt);
-      this.keyStrip.append(group);
-      return txt;
-    };
-    addHudKey(['KeyA', 'ArrowLeft'], 'A', '左移');
-    addHudKey(['KeyD', 'ArrowRight'], 'D', '右移');
-    addHudKey(['Space', 'KeyW', 'ArrowUp'], 'Space', '3D 跳跃', true);
-    addHudKey(['KeyJ'], 'J', '攻击');
-    this.specialCapLabel = addHudKey(['KeyK', 'ShiftLeft', 'ShiftRight'], 'K', '特性冲刺');
+    // 5. 底部自动控制条（P/Esc 暂停，1/2 速度）+ 撤退按钮
+    this.autoBar = el('div', 'auto-hud-bar');
+    const autoLeft = el('div', 'auto-state');
+    autoLeft.append(el('span', 'auto-pulse'), el('span', 'auto-state-label', '自动推进中'));
+    this.autoStatus = autoLeft;
+    this.autoBar.append(autoLeft);
+
+    const speedWrap = el('div', 'auto-speed');
+    speedWrap.append(el('span', 'auto-speed-label', '速度'));
+    for (const n of [1, 2] as const) {
+      const b = el('button', `auto-speed-btn${n === 1 ? ' active' : ''}`, `×${n}`);
+      b.type = 'button';
+      b.dataset.speed = String(n);
+      b.addEventListener('click', () => this.setSpeed(n));
+      this.speedButtons.push(b);
+      speedWrap.append(b);
+    }
+    this.autoBar.append(speedWrap);
+
+    const pause = el('button', 'auto-pause-btn', '暂停');
+    pause.type = 'button';
+    pause.addEventListener('click', () => this.togglePause());
+    this.pauseBtn = pause;
+    this.autoBar.append(pause);
+    this.autoBar.append(el('span', 'auto-hotkey-hint', 'P / Esc 暂停 · 1 / 2 速度'));
 
     const backWrap = el('div', 'hud-back-actions');
     const asmBtn = el('button', 'btn ghost retreat-btn', '回装配');
@@ -273,7 +305,26 @@ export class StageBattleArena {
     mapBtn.type = 'button';
     mapBtn.addEventListener('click', () => this.cb.onGoLevelSelect());
     backWrap.append(asmBtn, mapBtn);
-    this.keyStrip.append(backWrap);
+    this.autoBar.append(backWrap);
+
+    // AI 决策可视化：图标 + 一行小字
+    this.aiActionEl = el('div', 'ai-action-banner');
+    this.aiActionEl.hidden = true;
+
+    // 用户暂停时的遮罩
+    this.pauseCover = el('div', 'auto-pause-cover');
+    this.pauseCover.hidden = true;
+    const pauseCard = el('div', 'auto-pause-card');
+    pauseCard.append(
+      el('div', 'eyebrow', 'AUTO PILOT'),
+      el('h2', 'auto-pause-title', '已暂停'),
+      el('p', 'auto-pause-sub', '小鸡会等你。按 P / Esc 或点继续。'),
+    );
+    const resume = el('button', 'btn primary', '继续');
+    resume.type = 'button';
+    resume.addEventListener('click', () => this.togglePause());
+    pauseCard.append(resume);
+    this.pauseCover.append(pauseCard);
 
     this.floatLayer = el('div', 'damage-layer');
 
@@ -304,15 +355,15 @@ export class StageBattleArena {
       this.hud,
       this.bioBanner,
       this.focusCard,
-      this.keyStrip,
+      this.autoBar,
+      this.aiActionEl,
+      this.pauseCover,
       this.floatLayer,
       this.resultModal,
     );
     host.appendChild(this.el);
 
     window.addEventListener('keydown', this.onKeyDown);
-    window.addEventListener('keyup', this.onKeyUp);
-    host.addEventListener('pointerdown', this.onArenaPointer);
   }
 
   start(playerStats: CreatureStats, showTutorial: boolean): void {
@@ -320,9 +371,20 @@ export class StageBattleArena {
     this.playerStats = playerStats;
     this.active = true;
     this.paused = false;
+    this.userPaused = false;
+    this.lootPaused = false;
+    this.lootIntroPending = false;
     this.finished = false;
-    this.startAt = performance.now();
     this.elapsed = 0;
+    this.accumulator = 0;
+    this.pilotTick = 0;
+    this.pilot = { right: false, left: false, jump: false, attack: false, special: false, defend: false };
+    this.prevPilot = { ...this.pilot };
+    this.aiActionTimer = 0;
+    this.rng = new PilotRng(0x51c4b1);
+    this.speed = 1;
+    this.pauseCover.hidden = true;
+    this.updateAutoBar();
 
     this.p = {
       x: 0.5,
@@ -354,7 +416,7 @@ export class StageBattleArena {
       this.scene.attach(model.root);
       this.scene.attach(model.shadow);
 
-      const dotEl = el('span', `minimap-dot ${def.isBoss ? 'boss' : 'mob'}`, def.isBoss ? '👑' : '');
+      const dotEl = el('span', `minimap-dot ${def.isBoss ? 'boss' : 'mob'}`, def.isBoss ? 'B' : '');
       dotEl.style.left = `${(def.spawnX / STAGE1_LENGTH) * 100}%`;
       dotEl.title = def.name;
       this.minimapTrack.append(dotEl);
@@ -392,7 +454,7 @@ export class StageBattleArena {
     this.targetPanel.hidden = true;
 
     if (showTutorial && !this.tutorialDoneOnce) {
-      this.setTutorialStep('move');
+      this.setTutorialStep('advance');
     } else {
       this.finishTutorial();
     }
@@ -402,6 +464,7 @@ export class StageBattleArena {
 
   private setTutorialStep(step: TutorialStep): void {
     this.tutorialStep = step;
+    this.tutorialStepAt = this.elapsed;
     if (step === 'done') {
       this.spotlightMask.hidden = true;
       this.focusCard.hidden = true;
@@ -413,29 +476,32 @@ export class StageBattleArena {
     this.focusCard.hidden = false;
     this.focusKeysWrap.replaceChildren();
 
-    if (step === 'move') {
-      this.focusStepBadge.textContent = '聚焦教学 1 / 4 · 移动';
-      this.focusTitle.textContent = '先让小鸡跑起来！';
-      this.focusKeysWrap.append(
-        makeKeycap('A', '左移'),
-        makeKeycap('D', '右移'),
-      );
-      this.focusDesc.textContent = '按住键盘 D 键（或右方向键 →）向右前进，迈出进化的第一步！';
+    const chip = (icon: string, text: string): void => {
+      const node = el('span', 'observe-chip');
+      node.append(el('span', 'observe-chip-icon', icon), el('span', '', text));
+      this.focusKeysWrap.append(node);
+    };
+
+    if (step === 'advance') {
+      this.focusStepBadge.textContent = '观察 1 / 4 · 推进';
+      this.focusTitle.textContent = '它自己在打';
+      chip('看', '看血条，也看小鸡');
+      this.focusDesc.textContent = '小鸡会自动向前推进，你只需要观察。';
     } else if (step === 'jump') {
-      this.focusStepBadge.textContent = '聚焦教学 2 / 4 · 3D 跳跃';
-      this.focusTitle.textContent = '跳过前方的木桩！';
-      this.focusKeysWrap.append(makeKeycap('Space', '空格跳跃', true));
-      this.focusDesc.textContent = '按下空格键跃向半空跳过木桩！战斗时跳到空中还可以躲开地面攻击。';
-    } else if (step === 'attack') {
-      this.focusStepBadge.textContent = '聚焦教学 3 / 4 · 战斗攻击';
-      this.focusTitle.textContent = '击败前方的单细胞变形虫！';
-      this.focusKeysWrap.append(makeKeycap('J', '攻击'));
-      this.focusDesc.textContent = '靠近绿藻变形虫，按 J 键（或左键点击画面）啄击它，开启进化之路！';
-    } else if (step === 'special') {
-      this.focusStepBadge.textContent = '聚焦教学 4 / 4 · 特性冲刺';
-      this.focusTitle.textContent = '试试你的特性冲刺！';
-      this.focusKeysWrap.append(makeKeycap('K', '特性 / 冲刺'));
-      this.focusDesc.textContent = '按一下 K 键（或 Shift）发动冲刺/护盾/火箭头槌！随后一路向右击败小怪和关底 BOSS！';
+      this.focusStepBadge.textContent = '观察 2 / 4 · 越障';
+      this.focusTitle.textContent = '沟会自动跳';
+      chip('跳', 'AI 判断落点');
+      this.focusDesc.textContent = '遇到沟或木桩，AI 会自己起跳。';
+    } else if (step === 'guard') {
+      this.focusStepBadge.textContent = '观察 3 / 4 · 防御';
+      this.focusTitle.textContent = '危险会举盾';
+      chip('盾', '敌人起手就举盾');
+      this.focusDesc.textContent = '敌人起手时，AI 会举盾减伤。';
+    } else if (step === 'loot') {
+      this.focusStepBadge.textContent = '观察 4 / 4 · 战利品';
+      this.focusTitle.textContent = '打完挑零件';
+      chip('选', '三选一，鼠标点选');
+      this.focusDesc.textContent = '战斗结束，从三件掉落里选一件。';
     }
   }
 
@@ -444,90 +510,160 @@ export class StageBattleArena {
   }
 
   private showBioFact(tag: string, fact: string): void {
-    this.bioBannerTag.textContent = `🧬 ${tag}`;
+    this.bioBannerTag.textContent = `生物 · ${tag}`;
     this.bioBannerText.textContent = fact;
     this.bioBanner.hidden = false;
     this.bioBannerTimer = 5.5;
   }
 
+  private updateAutoBar(): void {
+    if (!this.autoStatus) return;
+    const label = this.autoStatus.querySelector<HTMLElement>('.auto-state-label');
+    if (label) label.textContent = this.lootPaused ? '等待选择战利品' : this.paused ? '已暂停' : '自动推进中';
+    this.autoStatus.classList.toggle('paused', this.paused);
+    for (const b of this.speedButtons) {
+      b.classList.toggle('active', Number(b.dataset.speed) === this.speed);
+    }
+    if (this.pauseBtn) this.pauseBtn.textContent = this.paused ? '继续' : '暂停';
+    this.pauseCover.hidden = !(this.userPaused && !this.lootPaused);
+  }
+
+  private setSpeed(speed: 1 | 2): void {
+    this.speed = speed;
+    this.updateAutoBar();
+  }
+
+  private togglePause(): void {
+    if (!this.active || this.finished || this.lootPaused) return;
+    this.userPaused = !this.userPaused;
+    this.paused = this.userPaused;
+    this.updateAutoBar();
+    if (this.paused) this.accumulator = 0;
+  }
+
   private onKeyDown = (ev: KeyboardEvent): void => {
-    if (!this.active || this.paused || this.finished) return;
+    if (!this.active) return;
     const tag = (ev.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
     const code = ev.code;
-    if (
-      code === 'Space' ||
-      code === 'ArrowLeft' ||
-      code === 'ArrowRight' ||
-      code === 'ArrowUp' ||
-      code === 'KeyA' ||
-      code === 'KeyD' ||
-      code === 'KeyW' ||
-      code === 'KeyJ' ||
-      code === 'KeyK' ||
-      code === 'ShiftLeft' ||
-      code === 'ShiftRight'
-    ) {
+    if (code === 'KeyP' || code === 'Escape') {
       ev.preventDefault();
-    }
-
-    const fresh = !this.keys.has(code);
-    this.keys.add(code);
-    this.syncKeycapVisual(code, true);
-
-    if (fresh && (code === 'Space' || code === 'KeyW' || code === 'ArrowUp')) {
-      this.tryPlayerJump();
-    }
-    if (fresh && code === 'KeyJ') {
-      this.tryPlayerAttack();
-    }
-    if (fresh && (code === 'KeyK' || code === 'ShiftLeft' || code === 'ShiftRight')) {
-      this.tryPlayerSpecial();
+      this.togglePause();
+    } else if (code === 'Digit1' || code === 'Numpad1') {
+      ev.preventDefault();
+      this.setSpeed(1);
+    } else if (code === 'Digit2' || code === 'Numpad2') {
+      ev.preventDefault();
+      this.setSpeed(2);
     }
   };
 
-  private onKeyUp = (ev: KeyboardEvent): void => {
-    this.keys.delete(ev.code);
-    this.syncKeycapVisual(ev.code, false);
-  };
-
-  private syncKeycapVisual(code: string, pressed: boolean): void {
-    const cap = this.hudCaps.get(code);
-    if (cap) cap.classList.toggle('pressed', pressed);
-
-    // 同步高亮聚焦教学卡片中的对应实体键帽！
-    if (!this.focusCard.hidden) {
-      const labelMap: Record<string, string> = {
-        KeyA: 'A',
-        ArrowLeft: 'A',
-        KeyD: 'D',
-        ArrowRight: 'D',
-        Space: 'Space',
-        KeyW: 'Space',
-        ArrowUp: 'Space',
-        KeyJ: 'J',
-        KeyK: 'K',
-        ShiftLeft: 'K',
-        ShiftRight: 'K',
-      };
-      const targetLabel = labelMap[code];
-      if (targetLabel) {
-        const caps = this.focusKeysWrap.querySelectorAll<HTMLElement>('.keycap');
-        caps.forEach((elCap) => {
-          if (elCap.querySelector('.keycap-top')?.textContent === targetLabel) {
-            elCap.classList.toggle('pressed', pressed);
-          }
-        });
-      }
-    }
+  private aiAction(icon: string, text: string): void {
+    if (this.aiActionTimer > 0.35) return;
+    this.aiActionEl.replaceChildren(
+      el('span', 'ai-action-icon', icon),
+      el('span', 'ai-action-text', text),
+    );
+    this.aiActionEl.hidden = false;
+    this.aiActionEl.classList.remove('show');
+    void this.aiActionEl.offsetWidth;
+    this.aiActionEl.classList.add('show');
+    this.aiActionTimer = 1.2;
   }
 
-  private onArenaPointer = (ev: PointerEvent): void => {
-    if (!this.active || this.paused || this.finished) return;
-    const target = ev.target as HTMLElement;
-    if (target.closest('button') || target.closest('.result-backdrop') || target.closest('.reward-backdrop')) return;
-    if (ev.button === 0) this.tryPlayerAttack();
-  };
+  private buildPilotState(): PilotState {
+    const st = this.playerStats;
+    const attackRange = st.traits.includes('cannon_shot')
+      ? 8.2
+      : st.traits.includes('tongue_whip')
+        ? 5.4
+        : st.traits.includes('knockback')
+          ? 2.7
+          : 2.35;
+    const defendRange = Math.max(2.4, attackRange * 0.95);
+    const enemies = this.enemies
+      .filter((en) => en.alive)
+      .map((en) => {
+        const dist = Math.abs(en.x - this.p.x);
+        const telegraph =
+          dist <= defendRange &&
+          (en.atkTimer < 0.38 ||
+            (en.def.aiStyle === 'hopper' && en.jumpTimer < 0.32) ||
+            (en.def.isBoss && en.shotTimer < 0.38));
+        return {
+          x: en.x,
+          y: en.y,
+          hp: en.hp,
+          airborne: en.y > 0.45,
+          alive: en.alive,
+          telegraph,
+        };
+      });
+    const hazard =
+      this.p.x < STAGE1_HURDLE_X + 0.9
+        ? { x: STAGE1_HURDLE_X, kind: 'hurdle' as const }
+        : null;
+    return {
+      x: this.p.x,
+      y: this.p.y,
+      vx: this.p.vx,
+      onGround: this.p.y <= 0.02,
+      hp: this.p.hp,
+      maxHp: this.p.maxHp,
+      goalX: STAGE1_LENGTH,
+      attackRange,
+      defendRange,
+      enemies,
+      hazard,
+      cooldown: {
+        attack: this.p.atkCooldown,
+        special: this.p.specialCooldown,
+        // 举盾持续期间视为尚未冷却；有盾特性时与 special 共用冷却。
+        defend: Math.max(
+          this.p.guardTime,
+          this.playerStats.traits.includes('shield_block') ? this.p.specialCooldown : 0,
+        ),
+      },
+      tick: this.pilotTick,
+    };
+  }
+
+  private applyPilot(input: PilotInput): void {
+    const prev = this.prevPilot;
+    const wasGrounded = this.p.y <= 0.02;
+
+    if (input.jump && !prev.jump) {
+      this.tryPlayerJump();
+      if (wasGrounded) {
+        const air = this.enemies.some(
+          (en) => en.alive && en.y > 0.45 && Math.abs(en.x - this.p.x) <= 3.2,
+        );
+        this.aiAction(air ? '跳' : '跳', air ? 'AI 跳打空中' : 'AI 起跳');
+      }
+    }
+    if (input.defend && !prev.defend) {
+      this.tryPlayerDefend();
+      this.aiAction('盾', 'AI 举盾');
+    }
+    if (input.special && !prev.special) {
+      this.tryPlayerSpecial();
+      this.aiAction('爆', this.playerStats.traits.includes('shield_block') ? 'AI 举盾' : 'AI 爆发');
+    }
+    if (input.attack && !prev.attack) {
+      this.tryPlayerAttack();
+    }
+    this.prevPilot = { ...input };
+  }
+
+  private tryPlayerDefend(): void {
+    if (this.p.guardTime > 0) return;
+    if (this.playerStats.traits.includes('shield_block')) {
+      this.tryPlayerSpecial();
+      return;
+    }
+    this.p.guardTime = 0.75;
+    this.spawnCallout(this.playerModel, 'AI 举盾', 'accent');
+  }
 
   private nearestAliveEnemy(): ActiveEnemy | null {
     let best: ActiveEnemy | null = null;
@@ -547,6 +683,7 @@ export class StageBattleArena {
     const traits = this.playerStats.traits;
     const grounded = this.p.y <= 0.02;
     if (grounded) {
+      if (this.tutorialStep === 'advance') this.setTutorialStep('jump');
       let impulse = 7.2;
       if (traits.includes('super_jump')) impulse = 10.8;
       else if (traits.includes('jump')) impulse = 9.2;
@@ -637,17 +774,12 @@ export class StageBattleArena {
   private tryPlayerSpecial(): void {
     if (this.p.specialCooldown > 0) return;
     const st = this.playerStats;
-    if (this.tutorialStep === 'special') {
-      this.spawnCallout(this.playerModel, '✓ 教学全部完成！冲向终点！', 'combo');
-      this.finishTutorial();
-    }
-
     if (st.traits.includes('rocket_headbutt')) {
       this.p.specialCooldown = 2.5;
       this.p.dashTime = 0.28;
       this.p.vx = this.p.facing * 14.5;
       this.spawnBeam(this.p.x, this.p.y + 1.1, this.p.x - this.p.facing * 2.2, this.p.y + 1.1, 0xff6a24, 0.26);
-      this.spawnCallout(this.playerModel, '🔥 火箭头槌！', 'combo');
+      this.spawnCallout(this.playerModel, '火箭头槌！', 'combo');
       for (const en of this.enemies) {
         if (en.alive && Math.abs(en.x - this.p.x) <= 3.6) {
           this.damageEnemy(en, Math.round(st.atk * 1.85), { canHitAir: true, melee: true, forcePierce: true, knockback: 2.2 });
@@ -656,13 +788,13 @@ export class StageBattleArena {
     } else if (st.traits.includes('shield_block')) {
       this.p.specialCooldown = 2.8;
       this.p.guardTime = 1.6;
-      this.spawnCallout(this.playerModel, '🛡 举盾格挡！', 'accent');
+      this.spawnCallout(this.playerModel, '举盾格挡！', 'accent');
     } else if (st.traits.includes('jet_boost')) {
       this.p.specialCooldown = 2.2;
       this.p.dashTime = 0.24;
       this.p.vx = this.p.facing * 12;
       this.p.vy = Math.max(this.p.vy, 6.4);
-      this.spawnCallout(this.playerModel, '🚀 喷气爆发！', 'accent');
+      this.spawnCallout(this.playerModel, '喷气爆发！', 'accent');
     } else if (st.traits.includes('charge_horn')) {
       this.p.specialCooldown = 2.4;
       this.p.dashTime = 0.22;
@@ -695,7 +827,7 @@ export class StageBattleArena {
       : st.traits.includes('crit_boost')
         ? 0.3
         : 0.14;
-    const crit = Math.random() < critChance;
+    const crit = this.rng.next() < critChance;
     if (crit) dmg *= 1.5;
 
     const finalDmg = Math.max(2, Math.round(dmg));
@@ -730,7 +862,7 @@ export class StageBattleArena {
       this.spawnCallout(this.playerModel, '跳起躲过！', 'accent');
       return;
     }
-    if (st.traits.includes('dodge') && Math.random() < 0.24) {
+    if (st.traits.includes('dodge') && this.rng.next() < 0.24) {
       this.spawnCallout(this.playerModel, '灵巧闪避！', 'accent');
       return;
     }
@@ -766,7 +898,7 @@ export class StageBattleArena {
     if (this.p.hp <= 0 && st.traits.includes('revive_tail') && !this.p.reviveUsed) {
       this.p.reviveUsed = true;
       this.p.hp = Math.max(10, Math.round(this.p.maxHp * 0.4));
-      this.spawnCallout(this.playerModel, '🦎 断尾保命！', 'combo');
+      this.spawnCallout(this.playerModel, '断尾保命！', 'combo');
     }
   }
 
@@ -774,7 +906,7 @@ export class StageBattleArena {
     en.alive = false;
     en.model.setDown(true);
     en.dotEl.classList.add('dead');
-    this.spawnCallout(en.model, en.def.isBoss ? '👑 BOSS 击倒！' : '击败！', 'combo');
+    this.spawnCallout(en.model, en.def.isBoss ? 'BOSS 击倒！' : '击败！', 'combo');
 
     // 延迟淡出隐藏倒地小怪
     window.setTimeout(() => {
@@ -784,34 +916,58 @@ export class StageBattleArena {
       }
     }, 650);
 
-    // 第 3 步教学：打倒第一只单细胞变形虫 → 自动切入第 4 步特性冲刺教学！
-    if (this.tutorialStep === 'attack' && en.def.id === 'mob-amoeba-1') {
-      this.setTutorialStep('special');
-    }
-
-    // 触发阶段性肉鸽三选一（小怪群 / 关底 BOSS 掉落招牌技能！）
+    // 观察式教学第 4 步：第一次掉落在战斗后出现，先让玩家看清教学再弹三选一。
     if (en.def.triggersLoot && en.def.dropPool && en.def.dropPool.length > 0) {
+      this.lootPaused = true;
       this.paused = true;
-      this.keys.clear();
-      this.cb.onRequestLoot(en.def, (nextStats) => {
-        const hpDelta = Math.max(0, nextStats.hp - this.p.maxHp);
-        this.playerStats = nextStats;
-        this.p.maxHp = nextStats.hp;
-        // 升级进化时顺带回一小口血保持闯关爽感
-        this.p.hp = Math.min(this.p.maxHp, this.p.hp + hpDelta + Math.round(this.p.maxHp * 0.25));
-        this.paused = false;
-        this.spawnCallout(this.playerModel, '✨ 进化变身！', 'combo');
-        this.updatePlayerBar();
+      this.accumulator = 0;
+      this.updateAutoBar();
+      const openLoot = (): void => {
+        this.lootIntroPending = false;
+        if (!this.active || this.finished) return;
+        this.cb.onRequestLoot(en.def, (nextStats) => {
+          const hpDelta = Math.max(0, nextStats.hp - this.p.maxHp);
+          this.playerStats = nextStats;
+          this.p.maxHp = nextStats.hp;
+          // 升级进化时顺带回一小口血保持闯关爽感
+          this.p.hp = Math.min(this.p.maxHp, this.p.hp + hpDelta + Math.round(this.p.maxHp * 0.25));
+          this.lootPaused = false;
+          this.paused = this.userPaused;
+          if (this.tutorialStep === 'loot') this.finishTutorial();
+          this.updateAutoBar();
+          this.spawnCallout(this.playerModel, '进化变身！', 'combo');
+          this.updatePlayerBar();
 
-        if (en.def.isBoss) {
-          this.showBioFact('BOSS 击倒！', '终点旗帜就在前方！冲过终点拱门完成第 1 关！');
-        }
-      });
+          if (en.def.isBoss) {
+            this.showBioFact('BOSS 击倒！', '终点旗帜就在前方！冲过终点拱门完成第 1 关！');
+          }
+        });
+      };
+      if (this.tutorialStep !== 'done' && !this.tutorialDoneOnce) {
+        this.setTutorialStep('loot');
+        this.lootIntroPending = true;
+        window.setTimeout(openLoot, 1100);
+      } else {
+        openLoot();
+      }
     }
   }
 
   update(dt: number, now: number): void {
     if (!this.active) return;
+    // 固定 1/60 步长：1× / 2× 只改变每帧模拟步数，不改变每步输入与判定。
+    this.accumulator += Math.min(0.1, Math.max(0, dt)) * this.speed;
+    let steps = 0;
+    while (this.accumulator >= 1 / 60 && steps < 8) {
+      this.accumulator -= 1 / 60;
+      if (this.paused || this.finished) break;
+      this.step(1 / 60, now);
+      steps += 1;
+    }
+    if (this.paused || this.finished) this.accumulator = 0;
+  }
+
+  private step(dt: number, now: number): void {
     this.updateFloats(now);
     this.updateBeams(dt);
 
@@ -821,16 +977,25 @@ export class StageBattleArena {
 
     if (this.paused || this.finished) return;
 
-    this.elapsed = (now - this.startAt) / 1000;
+    this.elapsed += dt;
+    this.pilotTick += 1;
     if (this.bioBannerTimer > 0) {
       this.bioBannerTimer -= dt;
       if (this.bioBannerTimer <= 0) this.bioBanner.hidden = true;
     }
+    if (this.aiActionTimer > 0) {
+      this.aiActionTimer = Math.max(0, this.aiActionTimer - dt);
+      if (this.aiActionTimer === 0) this.aiActionEl.hidden = true;
+    }
+
+    // ---- 0. autoPilot 接管输入 ----
+    this.pilot = autoPilot(this.buildPilotState());
+    this.applyPilot(this.pilot);
 
     // ---- 1. 玩家水平移动 & 矮木桩障碍碰撞 ----
-    const moveL = this.keys.has('KeyA') || this.keys.has('ArrowLeft');
-    const moveR = this.keys.has('KeyD') || this.keys.has('ArrowRight');
-    const holdJump = this.keys.has('Space') || this.keys.has('KeyW') || this.keys.has('ArrowUp');
+    const moveL = this.pilot.left;
+    const moveR = this.pilot.right;
+    const holdJump = this.pilot.jump;
 
     const baseSpd = 3.2 + (this.playerStats.spd / 100) * 2.2;
     const spd = baseSpd * (this.p.slowTime > 0 ? 0.55 : 1) * (this.playerStats.traits.includes('propeller_boost') ? 1.18 : 1);
@@ -851,7 +1016,7 @@ export class StageBattleArena {
     const prevY = this.p.y;
     let nextX = Math.min(ARENA_MAX_X, Math.max(ARENA_MIN_X, this.p.x + this.p.vx * dt));
 
-    // 教学矮木桩（高度 0.55）：必须按 Space 跳起才能越过！
+    // 教学矮木桩（高度 0.55）：AI 会提前起跳越过。
     if (this.p.y < 0.45 && Math.abs(nextX - STAGE1_HURDLE_X) < 0.55) {
       if (prevX < STAGE1_HURDLE_X && nextX > STAGE1_HURDLE_X - 0.55) {
         nextX = STAGE1_HURDLE_X - 0.55;
@@ -885,14 +1050,9 @@ export class StageBattleArena {
       this.p.vy = 0;
     }
 
-    // ---- 2. 聚焦教学进度推进（一步完自动切下一步！） ----
-    if (this.tutorialStep === 'move' && this.p.x >= 3.2) {
-      this.spawnCallout(this.playerModel, '✓ 移动掌握！', 'accent');
-      this.p.jumpedInStep = false;
-      this.setTutorialStep('jump');
-    } else if (this.tutorialStep === 'jump' && this.p.x >= STAGE1_HURDLE_X + 0.8 && this.p.jumpedInStep) {
-      this.spawnCallout(this.playerModel, '✓ 漂亮的一跳！', 'accent');
-      this.setTutorialStep('attack');
+    // ---- 2. 观察式教学：按推进/越障/掉落自动切步 ----
+    if (this.tutorialStep === 'jump' && this.elapsed - this.tutorialStepAt >= 2.2) {
+      this.setTutorialStep('guard');
     }
 
     // ---- 3. 玩家被动（回血、特斯拉电尾）与状态冷却 ----
@@ -937,16 +1097,6 @@ export class StageBattleArena {
     this.updateTargetBar();
     this.updateMinimap();
 
-    if (this.p.specialCooldown > 0) {
-      this.specialCapLabel.textContent = `冷却 ${this.p.specialCooldown.toFixed(1)}s`;
-    } else {
-      this.specialCapLabel.textContent = this.playerStats.traits.includes('rocket_headbutt')
-        ? '火箭头槌'
-        : this.playerStats.traits.includes('shield_block')
-          ? '举盾格挡'
-          : '特性冲刺';
-    }
-
     // ---- 6. 抵达终点旗帜（且 BOSS 已倒）→ 第 1 关通关！ ----
     if ((!boss || !boss.alive) && this.p.x >= STAGE1_LENGTH - 0.8) {
       this.finished = true;
@@ -990,7 +1140,7 @@ export class StageBattleArena {
           en.vy = en.def.isBoss ? 9.4 : 7.8;
           en.vx = dir * spd * 1.4;
           en.jumpTimer = en.def.isBoss ? 2.9 : 2.6;
-          this.spawnCallout(en.model, en.def.isBoss ? '👑 蛙王高跳砸地！' : '跳起！', 'dim');
+          this.spawnCallout(en.model, en.def.isBoss ? '蛙王高跳砸地！' : '跳起！', 'dim');
         }
       }
 
@@ -1147,7 +1297,7 @@ export class StageBattleArena {
     }
     this.targetPanel.hidden = false;
     this.targetPanel.classList.toggle('boss', target.def.isBoss);
-    this.targetNameEl.textContent = target.def.isBoss ? `👑 BOSS · ${target.def.name}` : target.def.name;
+    this.targetNameEl.textContent = target.def.isBoss ? `BOSS · ${target.def.name}` : target.def.name;
     this.targetBioEl.textContent = target.def.bioTag;
     const pct = Math.max(0, Math.min(100, (target.hp / Math.max(1, target.maxHp)) * 100));
     this.targetHpFill.style.width = `${pct}%`;
@@ -1160,9 +1310,9 @@ export class StageBattleArena {
     const remain = Math.max(0, Math.round(STAGE1_LENGTH - this.p.x));
     const nextEn = this.enemies.find((e) => e.alive && e.x >= this.p.x - 1);
     if (!nextEn) {
-      this.minimapStatus.textContent = `距离终点 ${remain}m · 🏁 冲向终点旗帜！`;
+      this.minimapStatus.textContent = `距离终点 ${remain}m · 冲向终点旗帜！`;
     } else if (nextEn.def.isBoss) {
-      this.minimapStatus.textContent = `距离终点 ${remain}m · 👑 前方 BOSS：${nextEn.def.name}`;
+      this.minimapStatus.textContent = `距离终点 ${remain}m · 前方 BOSS：${nextEn.def.name}`;
     } else {
       this.minimapStatus.textContent = `距离终点 ${remain}m · 前方：${nextEn.def.name}`;
     }
@@ -1177,7 +1327,8 @@ export class StageBattleArena {
     this.scene.project(this.tmpVec, this.projPt);
     if (!this.projPt.visible) return;
     const node = el('div', `damage-number tone-${tone}`, text);
-    node.style.left = `${this.projPt.x + (Math.random() - 0.5) * 28}px`;
+    const jitter = ((this.pilotTick * 17 + text.length * 7) % 28) - 14;
+    node.style.left = `${this.projPt.x + jitter}px`;
     node.style.top = `${this.projPt.y - 16}px`;
     this.floatLayer.append(node);
     this.floats.push({ node, born: performance.now() });
@@ -1194,7 +1345,7 @@ export class StageBattleArena {
   }
 
   private showVictory(): void {
-    this.resultTitle.textContent = '🎉 第 1 关通关！';
+    this.resultTitle.textContent = '第 1 关通关！';
     this.resultTitle.className = 'result-title left';
     this.resultSub.textContent = '你从单细胞一路进化，击败了巨型弹跳青蛙王并抵达终点！';
     this.resultStats.replaceChildren();
@@ -1240,8 +1391,10 @@ export class StageBattleArena {
   stop(): void {
     this.active = false;
     this.paused = false;
+    this.userPaused = false;
+    this.lootPaused = false;
     this.finished = false;
-    this.keys.clear();
+    this.accumulator = 0;
     this.cleanupFx();
     for (const en of this.enemies) {
       this.scene.detach(en.model.root);
@@ -1262,11 +1415,11 @@ export class StageBattleArena {
     this.playerModel.setLunge(0);
     this.playerModel.setMoving(false);
     this.playerModel.setDown(false);
+    this.aiActionEl.hidden = true;
   }
 
   dispose(): void {
     window.removeEventListener('keydown', this.onKeyDown);
-    window.removeEventListener('keyup', this.onKeyUp);
     this.stop();
   }
 }

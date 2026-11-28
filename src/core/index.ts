@@ -9,5 +9,6 @@ export * from './stats';
 export * from './creature';
 export * from './battle';
 export * from './stage1';
+export * from './autoPilot';
 
 export { PART_DEFS, PART_BY_ID, PARTS_BY_SLOT } from '../data/parts';

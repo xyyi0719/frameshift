@@ -1,6 +1,8 @@
 # 接口定义 · Interfaces v0.1
 
-> 配套 `docs/DESIGN.md`。本文回答两个问题：
+> 配套 `docs/DESIGN.md`。**v0.2（2026-11-28）**：按 P-067 改为全自动战斗，移除玩家指令通道。
+>
+> 本文回答两个问题：
 > **A. 这个游戏的数据/系统接口怎么定？**（配置表、运行时类型、战斗协议）
 > **B. 玩家与系统怎么交互？**（装配、战斗、结算的输入输出）
 >
@@ -146,12 +148,18 @@ interface BattleSide {
   spawnX: number;             // 逻辑坐标
 }
 
-/** 玩家输入：只有这一类，且必须可重放 */
+/** 战斗输入：由 autoPilot 逐帧产生（P-067 全自动，玩家不再直接下指令）。
+ *  仍然保持"可重放"：同一 state 序列必产出同一输入序列。 */
+interface PilotInput {
+  right: boolean; left: boolean; jump: boolean;
+  attack: boolean; special: boolean; defend: boolean;
+}
+
+/** 一次输入快照，按 tick 记录，用于回放与排位校验 */
 interface BattleCommand {
   tick: number;
   side: 'left' | 'right';
-  type: 'ability';
-  slot: SlotId;
+  input: PilotInput;
 }
 
 /** 战斗产生的表现事件，渲染层消费 */
@@ -177,9 +185,13 @@ interface BattleResult {
 ```ts
 // 纯函数，同输入必同输出，无副作用
 function simulate(cfg: BattleConfig, cmds: BattleCommand[]): BattleResult;
+
+// 自动行为引擎（P-067）：读取只读状态，产出该帧输入
+function autoPilot(state: PilotState): PilotInput;
 ```
 
-这一条撑起四件事：本地 PvE、回放、异步 PvP、服务端校验。
+这两条合起来撑起四件事：本地 PvE、回放、异步 PvP、服务端校验。
+玩家只在装配阶段做决策，战斗中没有任何输入通道——这也是单机与排位能共用一套引擎的原因。
 
 ---
 
@@ -303,7 +315,7 @@ WS   /ws/room/{id}      握手 → ready → tick 包（30Hz 或状态同步）
 |---|---|---|
 | `ready` | C→S | `{ creatureSnapshot }` |
 | `start` | S→C | `{ seed, startTick }` |
-| `cmd` | C→S | `BattleCommand` |
+| `cmd` | C→S | `BattleCommand`（由本地 autoPilot 产生，仅用于回放/校验，非玩家操作） |
 | `snapshot` | S→C | `{ tick, checksum, state }`（每 30 tick） |
 | `end` | S→C | `{ winner, resultHash }` |
 

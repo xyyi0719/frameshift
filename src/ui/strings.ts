@@ -58,7 +58,7 @@ export const STR = {
   'perf.hint': { zh: '打开面板后记录最差帧；不参与战斗逻辑。', en: 'Worst frame is tracked while open.' },
   'battle.player': { zh: '你的小鸡', en: 'YOUR CHICK' },
   'battle.enemy': { zh: '关卡动物', en: 'ENEMY' },
-  'battle.auto': { zh: '键盘操控 · A/D移动 · Space跳跃 · J攻击 · K特技', en: 'A/D Move · Space Jump · J Attack · K Special' },
+  'battle.auto': { zh: '自动推进 · 1 / 2 速度 · P / Esc 暂停', en: 'Auto-run · 1 / 2 speed · P / Esc pause' },
   'battle.win': { zh: '击败！', en: 'VICTORY!' },
   'battle.lose': { zh: '挑战失败', en: 'DEFEAT' },
   'battle.draw': { zh: '平局', en: 'DRAW' },
