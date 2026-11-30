@@ -37,6 +37,11 @@ import type { RuntimeEncounter, StageRuntime } from './stage-runtime';
 
 type TutorialStep = 'move' | 'jump' | 'attack' | 'dodge' | 'loot' | 'done';
 
+const JOYSTICK_HORIZONTAL_DEADZONE = 8;
+/** 上推超过该像素触发跳跃；避免水平拖动轻微上偏误触。 */
+const JOYSTICK_JUMP_THRESHOLD = 22;
+const JOYSTICK_KNOB_RADIUS_RATIO = 0.34;
+
 interface ActiveEnemy {
   readonly def: RuntimeEncounter;
   readonly model: EnemyModel3D;
@@ -220,7 +225,7 @@ export class StageBattleArena {
   private injectedManual: ManualInput | null = null;
   private readonly heldKeys = new Set<string>();
   private joystickDir: -1 | 0 | 1 = 0;
-  private pointerJump = false;
+  private joystickJump = false;
   private readonly touchControls: HTMLElement;
   private readonly joystickKnob: HTMLElement;
 
@@ -423,13 +428,12 @@ export class StageBattleArena {
     this.touchControls = el('div', 'touch-controls');
     const joystick = el('div', 'virtual-stick');
     const stickBase = el('div', 'virtual-stick-base');
+    const upHint = el('span', 'virtual-stick-up', '↑');
     this.joystickKnob = el('div', 'virtual-stick-knob');
-    stickBase.append(this.joystickKnob);
+    stickBase.append(upHint, this.joystickKnob);
     joystick.append(stickBase);
-    const jumpPad = el('button', 'virtual-jump-btn', '跳');
-    jumpPad.type = 'button';
-    this.setupVirtualControls(joystick, jumpPad);
-    this.touchControls.append(joystick, jumpPad);
+    this.setupVirtualControls(joystick);
+    this.touchControls.append(joystick);
 
     // AI 决策可视化：图标 + 一行小字
     this.aiActionEl = el('div', 'ai-action-banner');
@@ -555,7 +559,7 @@ export class StageBattleArena {
     this.injectedManual = null;
     this.heldKeys.clear();
     this.joystickDir = 0;
-    this.pointerJump = false;
+    this.joystickJump = false;
     this.manualControl.setInput(null);
     this.updateControlHud();
     this.lootServed = 0;
@@ -715,7 +719,7 @@ export class StageBattleArena {
 
     const touch = this.inputKind === 'touch';
     const moveChip = (): void => chip(touch ? '杆' : 'A/D', touch ? '拖动摇杆左右移动' : '按住 A / D 或 ← / → 移动');
-    const jumpChip = (): void => chip(touch ? '跳' : '空格', touch ? '点右下跳跃键' : '空格 / W / ↑ 跳跃');
+    const jumpChip = (): void => chip(touch ? '↑' : '空格', touch ? '向上推动摇杆起跳' : '空格 / W / ↑ 跳跃');
     if (step === 'move') {
       this.focusStepBadge.textContent = '操作 1 / 5 · 移动';
       this.focusTitle.textContent = '先走起来';
@@ -723,9 +727,9 @@ export class StageBattleArena {
       this.focusDesc.textContent = touch ? '拖动左下摇杆往外走；AI 仍会帮你攻击。' : '按住 A / D 或方向键向前走；AI 仍会帮你攻击。';
     } else if (step === 'jump') {
       this.focusStepBadge.textContent = '操作 2 / 5 · 跳跃';
-      this.focusTitle.textContent = '跳过木桩';
+      this.focusTitle.textContent = touch ? '向上推摇杆起跳' : '跳过木桩';
       jumpChip();
-      this.focusDesc.textContent = '木桩挡路了，按跳跃越过它。';
+      this.focusDesc.textContent = touch ? '按住摇杆中心向上推，越过木桩后松开。' : '木桩挡路了，按跳跃越过它。';
     } else if (step === 'attack') {
       this.focusStepBadge.textContent = '操作 3 / 5 · 观察';
       this.focusTitle.textContent = '它会自己打';
@@ -2166,20 +2170,29 @@ export class StageBattleArena {
     this.manualInput = {
       left: keyLeft || this.joystickDir < 0 || inject?.left === true,
       right: keyRight || this.joystickDir > 0 || inject?.right === true,
-      jump: keyJump || this.pointerJump || inject?.jump === true,
+      jump: keyJump || this.joystickJump || inject?.jump === true,
     };
   }
 
-  private setupVirtualControls(joystick: HTMLElement, jumpPad: HTMLButtonElement): void {
+  private setupVirtualControls(joystick: HTMLElement): void {
     let pointerId: number | null = null;
-    const updateStick = (clientX: number): void => {
+    const updateStick = (clientX: number, clientY: number): void => {
       const rect = joystick.getBoundingClientRect();
       const cx = rect.left + rect.width / 2;
-      const dx = clientX - cx;
-      const max = rect.width * 0.34;
-      const clamped = Math.max(-max, Math.min(max, dx));
-      this.joystickKnob.style.transform = `translate(${clamped}px, 0)`;
-      this.joystickDir = Math.abs(dx) < 8 ? 0 : dx < 0 ? -1 : 1;
+      const cy = rect.top + rect.height / 2;
+      let dx = clientX - cx;
+      let dy = clientY - cy;
+      const max = rect.width * JOYSTICK_KNOB_RADIUS_RATIO;
+      const len = Math.hypot(dx, dy);
+      if (len > max) {
+        dx = (dx / len) * max;
+        dy = (dy / len) * max;
+      }
+      this.joystickKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+      this.joystickDir =
+        Math.abs(dx) < JOYSTICK_HORIZONTAL_DEADZONE ? 0 : dx < 0 ? -1 : 1;
+      // 原始上推量（不按圆环钳制）决定跳跃，水平拖动的小幅上偏不会误触。
+      this.joystickJump = clientY - cy <= -JOYSTICK_JUMP_THRESHOLD;
       this.refreshManualInput();
     };
     joystick.addEventListener('pointerdown', (ev) => {
@@ -2188,12 +2201,12 @@ export class StageBattleArena {
       pointerId = ev.pointerId;
       joystick.setPointerCapture(ev.pointerId);
       joystick.classList.add('active');
-      updateStick(ev.clientX);
+      updateStick(ev.clientX, ev.clientY);
     });
     joystick.addEventListener('pointermove', (ev) => {
       if (pointerId !== ev.pointerId) return;
       ev.preventDefault();
-      updateStick(ev.clientX);
+      updateStick(ev.clientX, ev.clientY);
     });
     const release = (ev: PointerEvent): void => {
       if (pointerId !== ev.pointerId) return;
@@ -2201,30 +2214,11 @@ export class StageBattleArena {
       joystick.classList.remove('active');
       this.joystickKnob.style.transform = 'translate(0, 0)';
       this.joystickDir = 0;
+      this.joystickJump = false;
       this.refreshManualInput();
     };
     joystick.addEventListener('pointerup', release);
     joystick.addEventListener('pointercancel', release);
-
-    const jumpDown = (ev: PointerEvent): void => {
-      ev.preventDefault();
-      this.inputKind = 'touch';
-      jumpPad.setPointerCapture(ev.pointerId);
-      this.pointerJump = true;
-      jumpPad.classList.add('active');
-      this.refreshManualInput();
-    };
-    const jumpUp = (): void => {
-      this.pointerJump = false;
-      jumpPad.classList.remove('active');
-      this.refreshManualInput();
-    };
-    jumpPad.addEventListener('pointerdown', jumpDown);
-    jumpPad.addEventListener('pointerup', jumpUp);
-    jumpPad.addEventListener('pointercancel', jumpUp);
-    jumpPad.addEventListener('pointerleave', (ev) => {
-      if (ev.buttons === 0) jumpUp();
-    });
   }
 
   setEntryMode(mode: 'expedition' | 'practice'): void {

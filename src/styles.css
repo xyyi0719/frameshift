@@ -2106,6 +2106,18 @@ body.is-dragging * { cursor: grabbing !important; }
   transition: opacity 120ms ease, border-color 120ms ease;
 }
 .virtual-stick.active .virtual-stick-base { opacity: 1; border-color: rgba(141, 255, 232, 0.9); }
+.virtual-stick-up {
+  position: absolute;
+  left: 50%;
+  top: 7px;
+  transform: translateX(-50%);
+  color: rgba(200, 255, 248, 0.7);
+  font-size: 15px;
+  line-height: 1;
+  pointer-events: none;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+}
+.virtual-stick.active .virtual-stick-up { color: #d9fff8; }
 .virtual-stick-knob {
   position: absolute;
   left: 50%;
@@ -2120,30 +2132,11 @@ body.is-dragging * { cursor: grabbing !important; }
   transition: transform 80ms ease-out;
 }
 .virtual-stick.active .virtual-stick-knob { transition: none; }
-.virtual-jump-btn {
-  position: absolute;
-  right: 22px;
-  bottom: 92px;
-  width: 78px;
-  height: 78px;
-  border-radius: 50%;
-  border: 2px solid rgba(255, 203, 90, 0.62);
-  background: rgba(80, 55, 12, 0.55);
-  color: #ffe39a;
-  font-size: 22px;
-  font-weight: 900;
-  pointer-events: auto;
-  touch-action: none;
-  opacity: 0.78;
-  box-shadow: 0 4px 0 rgba(18, 12, 4, 0.5);
-}
-.virtual-jump-btn.active { transform: translateY(3px); opacity: 1; box-shadow: 0 1px 0 rgba(18, 12, 4, 0.6); }
 @media (max-width: 760px) {
   .auto-hud-bar { bottom: 8px; gap: 5px; padding: 5px 7px; transform: translateX(-50%) scale(0.86); transform-origin: bottom center; }
   .auto-hotkey-hint { display: none; }
   .hud-back-actions { padding-left: 4px; }
   .virtual-stick { left: 12px; bottom: 72px; }
-  .virtual-jump-btn { right: 14px; bottom: 78px; }
 }
 
 @media (max-width: 760px) {
