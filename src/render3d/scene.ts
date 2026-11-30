@@ -48,10 +48,13 @@ export class SceneView {
   private readonly workshopGroup = new THREE.Group();
   private readonly levelGroup = new THREE.Group();
   private flagMesh: THREE.Mesh | null = null;
+  private finishLock: THREE.Group | null = null;
   private readonly sporeOrbs: THREE.Mesh[] = [];
   private readonly quarryGroup = new THREE.Group();
   private readonly swampGroup = new THREE.Group();
   private readonly skyGroup = new THREE.Group();
+  private readonly scrapyardGroup = new THREE.Group();
+  private readonly realmGroup = new THREE.Group();
   private readonly treeGroup = new THREE.Group();
   private readonly hillGroup = new THREE.Group();
   private fenceMesh: THREE.Mesh | null = null;
@@ -324,6 +327,19 @@ export class SceneView {
     );
     finishStrip.position.set(0, 0.025, 0);
 
+    const lock = new THREE.Group();
+    const lockMat = new THREE.MeshBasicMaterial({ color: 0xff4a3a, transparent: true, opacity: 0.48, side: THREE.DoubleSide });
+    for (let i = -2; i <= 2; i += 1) {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.055, 2.6, 0.08), lockMat);
+      bar.position.set(0, 1.3, i * 0.72);
+      lock.add(bar);
+    }
+    const cross = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.08, 3.2), lockMat);
+    cross.position.set(0, 1.3, 0);
+    lock.add(cross);
+    lock.position.set(0, 0, 0);
+    finishGroup.add(lock);
+    this.finishLock = lock;
     finishGroup.add(p1, p2, banner, flag, finishStrip);
     this.levelGroup.add(finishGroup);
 
@@ -434,11 +450,44 @@ export class SceneView {
       this.skyGroup.add(island, top);
     }
     this.levelGroup.add(this.skyGroup);
+
+    // 1-7 废铁工坊：锈铁箱、齿轮、管道
+    this.scrapyardGroup.visible = false;
+    this.scrapyardGroup.clear();
+    const rust = toonMaterial({ color: 0x7b5a3e });
+    const steel = toonMaterial({ color: 0x6d7c82 });
+    for (let x = -2; x <= this.levelLength + 5; x += 4.4) {
+      const crate = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.7, 0.9), rust);
+      crate.position.set(x, 0.35, -4.0 - (Math.abs(x) % 2) * 0.6);
+      crate.rotation.y = x * 0.2;
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.12, 2.4, 5), steel);
+      pipe.rotation.z = Math.PI / 2;
+      pipe.position.set(x + 1.2, 0.25, -3.5);
+      const gear = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.09, 5, 12), steel);
+      gear.position.set(x - 0.9, 0.55, -4.5);
+      this.scrapyardGroup.add(crate, pipe, gear);
+    }
+    this.levelGroup.add(this.scrapyardGroup);
+
+    // 1-8 界域：紫晶尖塔 + 浮空环
+    this.realmGroup.visible = false;
+    this.realmGroup.clear();
+    const crystal = toonMaterial({ color: 0x8c7bd8 });
+    const halo = new THREE.MeshBasicMaterial({ color: 0xb8a6ff, transparent: true, opacity: 0.55, side: THREE.DoubleSide });
+    for (let x = -4; x <= this.levelLength + 8; x += 6.2) {
+      const spire = new THREE.Mesh(new THREE.ConeGeometry(0.55, 2.8, 5), crystal);
+      spire.position.set(x, 1.4, -4.6 - (Math.abs(x) % 3) * 0.4);
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.9, 0.035, 4, 20), halo);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.set(x, 2.7, -4.6);
+      this.realmGroup.add(spire, ring);
+    }
+    this.levelGroup.add(this.realmGroup);
   }
 
   /** 切换关卡地貌；长度/木桩变化时重建整条关卡几何。 */
   setTheme(
-    theme: 'pond' | 'quarry' | 'swamp' | 'sky' | 'grass',
+    theme: 'pond' | 'quarry' | 'swamp' | 'sky' | 'grass' | 'scrapyard' | 'realm',
     length = STAGE1_LENGTH,
     hurdleX = STAGE1_HURDLE_X,
     platforms: readonly { x: number; height: number; width?: number }[] = [],
@@ -459,16 +508,18 @@ export class SceneView {
     this.quarryGroup.visible = theme === 'quarry';
     this.swampGroup.visible = theme === 'swamp';
     this.skyGroup.visible = theme === 'sky';
+    this.scrapyardGroup.visible = theme === 'scrapyard';
+    this.realmGroup.visible = theme === 'realm';
     this.lawnMesh && (this.lawnMesh.visible = theme !== 'sky');
-    this.pondMesh && (this.pondMesh.visible = theme !== 'sky');
-    this.treeGroup.visible = theme !== 'sky';
-    this.hillGroup.visible = theme !== 'sky';
-    if (this.fenceMesh) this.fenceMesh.visible = theme !== 'sky';
+    this.pondMesh && (this.pondMesh.visible = theme !== 'sky' && theme !== 'scrapyard' && theme !== 'realm');
+    this.treeGroup.visible = theme !== 'sky' && theme !== 'scrapyard' && theme !== 'realm';
+    this.hillGroup.visible = theme !== 'sky' && theme !== 'scrapyard' && theme !== 'realm';
+    if (this.fenceMesh) this.fenceMesh.visible = theme !== 'sky' && theme !== 'scrapyard' && theme !== 'realm';
     for (const orb of this.sporeOrbs) orb.visible = theme === 'pond';
-    if (this.lawnMat) this.lawnMat.color.setHex(theme === 'quarry' ? 0xb8c39b : theme === 'swamp' ? 0x596b4d : theme === 'grass' ? 0xa9c76f : 0x9ad47e);
-    if (this.trackMat) this.trackMat.color.setHex(theme === 'quarry' ? 0xcbbd96 : theme === 'swamp' ? 0x776a52 : theme === 'grass' ? 0xd8c98c : 0xebd9ae);
+    if (this.lawnMat) this.lawnMat.color.setHex(theme === 'quarry' ? 0xb8c39b : theme === 'swamp' ? 0x596b4d : theme === 'grass' ? 0xa9c76f : theme === 'scrapyard' ? 0x5a5148 : theme === 'realm' ? 0x2f3358 : 0x9ad47e);
+    if (this.trackMat) this.trackMat.color.setHex(theme === 'quarry' ? 0xcbbd96 : theme === 'swamp' ? 0x776a52 : theme === 'grass' ? 0xd8c98c : theme === 'scrapyard' ? 0x8c8b82 : theme === 'realm' ? 0x777fa8 : 0xebd9ae);
     if (this.pondMat) this.pondMat.color.setHex(theme === 'quarry' ? 0x8bc7cf : theme === 'swamp' ? 0x34554b : 0x73d2e6);
-    this.levelCamLift = theme === 'sky' ? 1.9 : theme === 'swamp' ? -0.25 : 0;
+    this.levelCamLift = theme === 'sky' ? 1.9 : theme === 'swamp' ? -0.25 : theme === 'realm' ? 1.2 : theme === 'scrapyard' ? 0.15 : 0;
   }
   private makeTree(x: number, z: number, scale: number): THREE.Group {
     const g = new THREE.Group();
@@ -491,6 +542,10 @@ export class SceneView {
     g.position.set(x, 0, z);
     g.scale.setScalar(scale);
     return g;
+  }
+
+  setFinishLocked(locked: boolean): void {
+    if (this.finishLock) this.finishLock.visible = locked;
   }
 
   setMode(mode: CameraMode, instant = false): void {

@@ -49,7 +49,7 @@ import {
   type LevelDirectoryItem,
 } from '../core';
 
-export type StageTheme = 'pond' | 'quarry' | 'swamp' | 'sky' | 'grass';
+export type StageTheme = 'pond' | 'quarry' | 'swamp' | 'sky' | 'grass' | 'scrapyard' | 'realm';
 
 export interface RuntimeEncounter {
   readonly id: string;
@@ -196,7 +196,7 @@ export function stage7Runtime(): StageRuntime {
     name: LEVEL_DIRECTORY.find((item) => item.number === 7)?.name ?? '特斯拉机甲鸡',
     length: STAGE7_LENGTH,
     hurdleX: -1,
-    theme: 'quarry',
+    theme: 'scrapyard',
     encounters: STAGE7_ENCOUNTERS,
     bossMoves: TESLA_KING_MOVES,
     bossPassive: TESLA_KING_PROFILE.passive,
@@ -212,7 +212,7 @@ export function stage8Runtime(): StageRuntime {
     name: LEVEL_DIRECTORY.find((item) => item.number === 8)?.name ?? '苍穹铁羽暴君鸡',
     length: STAGE8_LENGTH,
     hurdleX: -1,
-    theme: 'sky',
+    theme: 'realm',
     encounters: STAGE8_ENCOUNTERS,
     bossMoves: [...OVERLORD_PHASE1_MOVES, ...OVERLORD_PHASE2_MOVES],
     bossPassive: OVERLORD_PASSIVE,

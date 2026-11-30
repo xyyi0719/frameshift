@@ -49,6 +49,7 @@ export class EnemyModel3D {
   private phaseScale = 1;
   private phaseAura: THREE.Mesh | null = null;
   private exposed = false;
+  private phaseExtra: THREE.Group | null = null;
 
   constructor(kind: string) {
     this.kind = kind;
@@ -76,8 +77,14 @@ export class EnemyModel3D {
     else if (kind === 'elephant_mob') this.buildElephant(0.95);
     else if (kind === 'deer_mob') this.buildDeer(0.9);
     else if (kind === 'boss_rhino_king') this.buildRhino(1.55, true);
-    else if (kind === 'boss_mech_chicken') this.buildFrog(1.45, true);
-    else if (kind === 'boss_overlord_chicken') this.buildEagle(1.5, true);
+    else if (kind === 'springball_mob') this.buildSpringball(0.95);
+    else if (kind === 'shield_guard_mob') this.buildShieldGuard(0.95);
+    else if (kind === 'saw_roller_mob') this.buildSawRoller(0.95);
+    else if (kind === 'boss_mech_chicken') this.buildMechChicken(1.5);
+    else if (kind === 'guard_bio_mob') this.buildGuardBio(0.95);
+    else if (kind === 'guard_mech_mob') this.buildGuardMech(0.95);
+    else if (kind === 'elite_duo_mob') this.buildEliteDuo(0.9);
+    else if (kind === 'boss_overlord_chicken') this.buildOverlord(1.5);
     else if (kind === 'boss_eagle_king') this.buildEagle(1.45, true);
     else if (kind === 'turtle_mob') this.buildTurtle(0.9, false);
     else if (kind === 'turtle_king' || kind === 'boss_turtle_king') this.buildTurtle(1.6, true);
@@ -384,7 +391,8 @@ export class EnemyModel3D {
   setPhase(phase: 1 | 2): void {
     if (phase <= this.phase) return;
     this.phase = phase;
-    this.phaseScale = 1.08;
+    this.phaseScale = this.kind === 'boss_overlord_chicken' || this.kind === 'boss_mech_chicken' ? 1.14 : 1.08;
+    if (this.phaseExtra) this.phaseExtra.visible = true;
     const red = new THREE.Color(0xff6a4a);
     this.root.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
@@ -795,6 +803,153 @@ export class EnemyModel3D {
     this.baseScale = scale;
   }
 
+  /** 1-7 · 暴走弹簧球：弹簧 + 球体。 */
+  private buildSpringball(scale: number): void {
+    const ball = toonMaterial({ color: 0xd75a3f });
+    const metal = toonMaterial({ color: 0x9aa4a6 });
+    addOutlined(this.body, new THREE.SphereGeometry(0.42, 10, 7), ball, [0, 0.55, 0]);
+    for (let i = 0; i < 4; i += 1) {
+      const coil = new THREE.Mesh(new THREE.TorusGeometry(0.25, 0.045, 5, 12), metal);
+      coil.rotation.x = Math.PI / 2;
+      coil.position.set(0, 0.12 + i * 0.1, 0);
+      this.body.add(coil);
+    }
+    addOutlined(this.body, new THREE.CylinderGeometry(0.06, 0.08, 0.25, 5), metal, [0, 0.95, 0]);
+    this.baseScale = scale;
+    this.body.scale.setScalar(scale);
+  }
+
+  /** 1-7 · 铁盾守卫：机械躯干 + 大盾。 */
+  private buildShieldGuard(scale: number): void {
+    const metal = toonMaterial({ color: 0x71807f });
+    const rust = toonMaterial({ color: 0x8f5639 });
+    const body = addOutlined(this.body, new THREE.BoxGeometry(0.65, 0.85, 0.55), metal, [0, 0.65, 0]);
+    void body;
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.1, 0.05), new THREE.MeshBasicMaterial({ color: 0xff5533 }));
+    visor.position.set(0.3, 0.9, 0);
+    this.body.add(visor);
+    const shield = addOutlined(this.body, new THREE.BoxGeometry(0.18, 0.95, 0.8), rust, [-0.42, 0.68, 0]);
+    shield.rotation.z = 0.12;
+    for (const z of [-0.28, 0.28]) this.animParts.push(addOutlined(this.body, new THREE.CylinderGeometry(0.1, 0.13, 0.35, 5), rust, [0, 0.18, z]));
+    this.baseScale = scale;
+    this.body.scale.setScalar(scale);
+  }
+
+  /** 1-7 · 电锯滚轮机：锯轮 + 引擎。 */
+  private buildSawRoller(scale: number): void {
+    const steel = toonMaterial({ color: 0x8d989b });
+    const hot = toonMaterial({ color: 0xd98038 });
+    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.22, 14), steel);
+    wheel.rotation.x = Math.PI / 2;
+    wheel.position.y = 0.6;
+    this.body.add(wheel);
+    for (let i = 0; i < 12; i += 1) {
+      const a = (i / 12) * Math.PI * 2;
+      const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.22, 4), hot);
+      tooth.position.set(Math.cos(a) * 0.62, 0.6 + Math.sin(a) * 0.62, 0);
+      tooth.rotation.z = a - Math.PI / 2;
+      this.body.add(tooth);
+    }
+    addOutlined(this.body, new THREE.BoxGeometry(0.8, 0.35, 0.45), steel, [0, 0.95, 0]);
+    this.baseScale = scale;
+    this.body.scale.setScalar(scale);
+  }
+
+  /** 1-7 · 特斯拉机甲鸡：金属鸡 + 转子 + 电尾。 */
+  private buildMechChicken(scale: number): void {
+    const metal = toonMaterial({ color: 0x879ba2 });
+    const gold = toonMaterial({ color: 0xffc84d });
+    const body = addOutlined(this.body, new THREE.SphereGeometry(0.58, 10, 7), metal, [0, 0.78, 0]);
+    body.scale.set(1.2, 0.95, 0.85);
+    addOutlined(this.body, new THREE.SphereGeometry(0.32, 8, 6), metal, [0.45, 1.25, 0]);
+    addOutlined(this.body, new THREE.ConeGeometry(0.14, 0.42, 5), gold, [0.82, 1.22, 0], [0, 0, -Math.PI / 2]);
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.1, 0.3), new THREE.MeshBasicMaterial({ color: 0x8dffef }));
+    visor.position.set(0.47, 1.33, 0);
+    this.body.add(visor);
+    for (const side of [-1, 1] as const) {
+      const rotor = addOutlined(this.body, new THREE.BoxGeometry(0.12, 0.2, 1.0), toonMaterial({ color: 0x9aa4a6 }), [0, 0.95, side * 0.5]);
+      this.animParts.push(rotor);
+    }
+    const tail = addOutlined(this.body, new THREE.CylinderGeometry(0.07, 0.11, 0.9, 5), gold, [-0.7, 0.95, 0], [0, 0, Math.PI / 2]);
+    this.animParts.push(tail);
+    for (const z of [-0.25, 0.25]) this.animParts.push(addOutlined(this.body, new THREE.CylinderGeometry(0.06, 0.08, 0.5, 4), metal, [0.05, 0.25, z]));
+    this.addPhaseExtra(0xc8d2d6);
+    this.baseScale = scale;
+    this.body.scale.setScalar(scale);
+  }
+
+  /** 1-8 · 禁卫生物兵。 */
+  private buildGuardBio(scale: number): void {
+    const hide = toonMaterial({ color: 0x526b4b });
+    const armor = toonMaterial({ color: 0x9b8c62 });
+    addOutlined(this.body, new THREE.SphereGeometry(0.45, 9, 7), hide, [0, 0.62, 0]);
+    addOutlined(this.body, new THREE.SphereGeometry(0.26, 7, 5), hide, [0.38, 0.92, 0]);
+    addOutlined(this.body, new THREE.BoxGeometry(0.55, 0.3, 0.7), armor, [0, 0.85, 0]);
+    for (const z of [-0.18, 0.18]) this.animParts.push(addOutlined(this.body, new THREE.CylinderGeometry(0.05, 0.07, 0.45, 4), hide, [0.03, 0.22, z]));
+    this.baseScale = scale;
+    this.body.scale.setScalar(scale);
+  }
+
+  /** 1-8 · 禁卫机械兵。 */
+  private buildGuardMech(scale: number): void {
+    const metal = toonMaterial({ color: 0x7f8b9b });
+    const red = new THREE.MeshBasicMaterial({ color: 0xff4f46 });
+    addOutlined(this.body, new THREE.BoxGeometry(0.55, 0.8, 0.5), metal, [0, 0.62, 0]);
+    addOutlined(this.body, new THREE.BoxGeometry(0.36, 0.28, 0.4), metal, [0.1, 1.12, 0]);
+    const eye = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.06, 0.05), red);
+    eye.position.set(0.3, 1.14, 0);
+    this.body.add(eye);
+    addOutlined(this.body, new THREE.BoxGeometry(0.12, 0.72, 0.65), metal, [-0.34, 0.68, 0]);
+    this.baseScale = scale;
+    this.body.scale.setScalar(scale);
+  }
+
+  /** 1-8 · 空陆精英双人组：一小一大两个单位。 */
+  private buildEliteDuo(scale: number): void {
+    const bio = toonMaterial({ color: 0x5f8b62 });
+    const mech = toonMaterial({ color: 0x7e91a8 });
+    addOutlined(this.body, new THREE.SphereGeometry(0.3, 8, 6), bio, [-0.28, 0.42, 0]);
+    addOutlined(this.body, new THREE.BoxGeometry(0.38, 0.62, 0.35), mech, [0.28, 0.42, 0]);
+    for (const x of [-0.28, 0.28]) addOutlined(this.body, new THREE.BoxGeometry(0.14, 0.18, 0.4), mech, [x, 0.15, 0]);
+    this.baseScale = scale;
+    this.body.scale.setScalar(scale);
+  }
+
+  /** 1-8 · 苍穹铁羽暴君鸡：机甲鹰 + 两阶段外挂。 */
+  private buildOverlord(scale: number): void {
+    const metal = toonMaterial({ color: 0x5b6178 });
+    const feather = toonMaterial({ color: 0x8b6d9c });
+    const gold = toonMaterial({ color: 0xffc84d });
+    addOutlined(this.body, new THREE.SphereGeometry(0.6, 10, 7), metal, [0, 0.8, 0]);
+    addOutlined(this.body, new THREE.SphereGeometry(0.3, 8, 6), feather, [0.42, 1.25, 0]);
+    addOutlined(this.body, new THREE.ConeGeometry(0.13, 0.45, 5), gold, [0.78, 1.22, 0], [0, 0, -Math.PI / 2]);
+    for (const side of [-1, 1] as const) {
+      const wing = addOutlined(this.body, new THREE.BoxGeometry(1.7, 0.05, 0.5), feather, [0, 0.95, side * 0.4], [0, 0, side * 0.2]);
+      this.animParts.push(wing);
+    }
+    for (const z of [-0.22, 0.22]) {
+      const cannon = addOutlined(this.body, new THREE.CylinderGeometry(0.09, 0.12, 0.65, 6), metal, [0.55, 0.7, z], [0, 0, Math.PI / 2]);
+      this.animParts.push(cannon);
+    }
+    this.addPhaseExtra(0xff5e58);
+    this.baseScale = scale;
+    this.body.scale.setScalar(scale);
+  }
+
+  private addPhaseExtra(color: number): void {
+    const group = new THREE.Group();
+    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.78, side: THREE.DoubleSide });
+    for (const side of [-1, 1] as const) {
+      const fin = new THREE.Mesh(new THREE.ConeGeometry(0.22, 1.1, 4), mat);
+      fin.position.set(-0.35, 1.25, side * 0.5);
+      fin.rotation.z = side * 0.5;
+      group.add(fin);
+    }
+    group.visible = false;
+    this.phaseExtra = group;
+    this.root.add(group);
+  }
+
   setWorld(x: number, y = 0, z = 0): void {
     this.worldX = x;
     this.worldY = Math.max(0, y);
@@ -863,7 +1018,15 @@ export class EnemyModel3D {
       this.kind === 'ostrich_mob' ||
       this.kind === 'elephant_mob' ||
       this.kind === 'deer_mob' ||
-      this.kind === 'boss_rhino_king'
+      this.kind === 'boss_rhino_king' ||
+      this.kind === 'springball_mob' ||
+      this.kind === 'shield_guard_mob' ||
+      this.kind === 'saw_roller_mob' ||
+      this.kind === 'boss_mech_chicken' ||
+      this.kind === 'guard_bio_mob' ||
+      this.kind === 'guard_mech_mob' ||
+      this.kind === 'elite_duo_mob' ||
+      this.kind === 'boss_overlord_chicken'
     ) {
       const base = this.baseScale || 1;
       const bob = this.moving ? Math.abs(Math.sin(now * 8 + this.worldX)) * 0.045 : 0;
