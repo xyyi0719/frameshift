@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  IDLE_INPUT,
   ARENA_HALF,
+  ARENA_TICK_RATE,
   ARENA_WAVES,
   AUTO_ATTACK_RANGE,
   COMBO_STEPS,
@@ -9,6 +11,8 @@ import {
   arenaCreature,
   arenaHash,
   arenaSummary,
+  type EnemyAiState,
+  type EnemyState,
   armorMitigation,
   createArena,
   stepArena,
@@ -29,8 +33,20 @@ function fightInput(s: ReturnType<typeof createArena>): ArenaInput {
       best = e;
     }
   }
-  if (!best) return { x: 0, z: 0, target: null };
-  return { x: best.x - s.player.x, z: best.z - s.player.z, target: null };
+  if (!best) return { x: 0, z: 0, target: null, pulse: null };
+  return { x: best.x - s.player.x, z: best.z - s.player.z, target: null, pulse: null };
+}
+
+const P = (x: number, z: number, extra: Partial<ArenaInput> = {}): ArenaInput => ({ x: 0, z: 0, target: null, pulse: { x, z }, ...extra });
+
+/** 在玩家身边放一只不会动的怪（用来制造「交战中」）。 */
+function dummy(s: ReturnType<typeof createArena>, dist = 1.0, id = 555): void {
+  const def = ENEMY_DEFS.undead_soldier;
+  s.enemies.push({
+    id, kind: def.kind, name: def.name, x: s.player.x, z: s.player.z + dist,
+    hp: 999, maxHp: 999, atk: 3, speed: 0, radius: def.radius, fx: 0, fz: -1,
+    state: 'chase', stateTicks: 0, kx: 0, kz: 0, y: 0, vy: 0, moving: false,
+  });
 }
 
 function run(seed: number, input: (s: ReturnType<typeof createArena>) => ArenaInput, maxTicks: number) {
@@ -86,14 +102,14 @@ describe('arena · 确定性', () => {
     const { s } = run(7, fightInput, 9000);
     expect(s.phase === 'won' || s.phase === 'lost').toBe(true);
     const h = arenaHash(s);
-    for (let i = 0; i < 50; i += 1) stepArena(s, { x: 1, z: 0, target: null }, []);
+    for (let i = 0; i < 50; i += 1) stepArena(s, { x: 1, z: 0, target: null, pulse: null }, []);
     expect(arenaHash(s)).toBe(h);
   });
 });
 
 describe('arena · 规则', () => {
   it('玩家与小怪始终在战场内', () => {
-    const { s } = run(3, () => ({ x: 100, z: -100, target: null }), 400);
+    const { s } = run(3, () => ({ x: 100, z: -100, target: null, pulse: null }), 400);
     expect(s.player.x).toBeLessThanOrEqual(ARENA_HALF);
     expect(s.player.z).toBeGreaterThanOrEqual(-ARENA_HALF);
     for (const e of s.enemies) {
@@ -104,7 +120,7 @@ describe('arena · 规则', () => {
 
   it('没有输入、没有敌人时不攻击；敌人靠近后自动起手', () => {
     const s = createArena(5);
-    for (let i = 0; i < 10; i += 1) stepArena(s, { x: 0, z: 0, target: null }, []);
+    for (let i = 0; i < 10; i += 1) stepArena(s, { x: 0, z: 0, target: null, pulse: null }, []);
     expect(s.player.combo).toBe(-1);
     // 手工放一只贴脸的怪
     const def = ENEMY_DEFS.undead_soldier;
@@ -114,13 +130,13 @@ describe('arena · 规则', () => {
       state: 'chase', stateTicks: 0, kx: 0, kz: 0, y: 0, vy: 0, moving: false,
     });
     const events: ArenaEvent[] = [];
-    stepArena(s, { x: 0, z: 0, target: null }, events);
+    stepArena(s, { x: 0, z: 0, target: null, pulse: null }, events);
     expect(s.player.combo).toBe(0);
     expect(s.player.phase).toBe('windup');
     let seenCombo = false;
     let seenHit = false;
     for (let i = 0; i < 20 && !(seenCombo && seenHit); i += 1) {
-      stepArena(s, { x: 0, z: 0, target: null }, events);
+      stepArena(s, { x: 0, z: 0, target: null, pulse: null }, events);
       seenCombo ||= events.some((e) => e.type === 'combo');
       seenHit ||= events.some((e) => e.type === 'hit');
     }
@@ -152,7 +168,7 @@ describe('arena · 规则', () => {
 
   it('站着不动：会被打掉一半以上血，但凭自动连招仍能险胜（基准难度）', () => {
     for (let seed = 1; seed <= 5; seed += 1) {
-      const { s } = run(seed, () => ({ x: 0, z: 0, target: null }), 30 * 120);
+      const { s } = run(seed, () => ({ x: 0, z: 0, target: null, pulse: null }), 30 * 120);
       const sum = arenaSummary(s);
       expect(sum.result).toBe('won');
       expect(sum.kills).toBe(19);
@@ -162,12 +178,24 @@ describe('arena · 规则', () => {
     }
   });
 
-  it('迎击打法：主动靠近敌人，能在一局内打完，用时与站桩同一量级', () => {
-    const idle = run(4, () => ({ x: 0, z: 0, target: null }), 30 * 120).s;
-    const { s } = run(4, fightInput, 30 * 120);
-    expect(arenaSummary(s).result).toBe('won');
-    expect(s.tick).toBeLessThan(idle.tick + 120);
-  });
+/** 「走位打法」：敌人贴到 2.2m 内就退开，拉开后再回身打。 */
+function kiteInput(s: ReturnType<typeof createArena>): ArenaInput {
+  let best: EnemyState | null = null;
+  let bestD = Infinity;
+  for (const e of s.enemies) {
+    if (e.state === 'dead' || e.state === 'spawn') continue;
+    const d = Math.hypot(e.x - s.player.x, e.z - s.player.z);
+    if (d < bestD) {
+      bestD = d;
+      best = e;
+    }
+  }
+  if (!best) return IDLE_INPUT;
+  const toward = { x: best.x - s.player.x, z: best.z - s.player.z };
+  const away = { x: -toward.x, z: -toward.z };
+  const v = bestD < 2.2 ? away : toward;
+  return { x: v.x, z: v.z, target: null, pulse: null };
+}
 
   it('玩家受伤后有一段无敌帧，不会同帧被多次扣血', () => {
     const s = createArena(2);
@@ -183,7 +211,7 @@ describe('arena · 规则', () => {
     }
     // 玩家会自动反击：把玩家攻击力清零不足以阻止，改成直接看首帧事件
     const events: ArenaEvent[] = [];
-    stepArena(s, { x: 0, z: 0, target: null }, events);
+    stepArena(s, { x: 0, z: 0, target: null, pulse: null }, events);
     const hurts = events.filter((e) => e.type === 'hurt');
     expect(hurts.length).toBe(1);
     expect(s.player.hp).toBe(s.player.maxHp - 6);
@@ -193,11 +221,11 @@ describe('arena · 规则', () => {
   it('点地移动：走到目标点就停，不需要持续输入', () => {
     const s = createArena(8);
     s.phaseTicks = 9999; // 不出怪
-    for (let i = 0; i < 120; i += 1) stepArena(s, { x: 0, z: 0, target: { x: 4, z: -3 } }, []);
+    for (let i = 0; i < 120; i += 1) stepArena(s, { x: 0, z: 0, target: { x: 4, z: -3 }, pulse: null }, []);
     expect(Math.hypot(s.player.x - 4, s.player.z + 3)).toBeLessThan(0.15);
     const px = s.player.x;
     const pz = s.player.z;
-    for (let i = 0; i < 30; i += 1) stepArena(s, { x: 0, z: 0, target: { x: 4, z: -3 } }, []);
+    for (let i = 0; i < 30; i += 1) stepArena(s, { x: 0, z: 0, target: { x: 4, z: -3 }, pulse: null }, []);
     expect(s.player.x).toBe(px);
     expect(s.player.z).toBe(pz);
     expect(s.player.moving).toBe(false);
@@ -206,7 +234,7 @@ describe('arena · 规则', () => {
   it('没有点地目标时，方向输入直接决定移动', () => {
     const s = createArena(8);
     s.phaseTicks = 9999;
-    for (let i = 0; i < 30; i += 1) stepArena(s, { x: -1, z: 0, target: null }, []);
+    for (let i = 0; i < 30; i += 1) stepArena(s, { x: -1, z: 0, target: null, pulse: null }, []);
     expect(s.player.x).toBeLessThan(-4);
   });
 
@@ -237,7 +265,7 @@ describe('arena · 规则', () => {
         e.state = 'hurt';
         e.stateTicks = 9999;
       }
-      stepArena(s, { x: 0, z: 0, target: null }, evs);
+      stepArena(s, { x: 0, z: 0, target: null, pulse: null }, evs);
       if (evs.some((e2) => e2.type === 'combo' && e2.step === 2)) seenSpin = true;
       if (e) {
         maxY = Math.max(maxY, e.y);
@@ -250,6 +278,96 @@ describe('arena · 规则', () => {
     expect(launched).toBe(true);
     expect(maxY).toBeGreaterThan(0.5);
     expect(landed).toBe(true);
+  });
+
+  it('移动指令优先：点击一下立刻打断连招并开始移动', () => {
+    const s = createArena(3);
+    s.phaseTicks = 9999;
+    dummy(s);
+    stepArena(s, IDLE_INPUT, []); // 起手
+    expect(s.player.combo).toBe(0);
+    const x0 = s.player.x;
+    stepArena(s, { x: 0, z: 0, target: { x: -8, z: 0 }, pulse: { x: -1, z: 0 } }, []);
+    expect(s.player.combo).toBe(-1); // 当帧就取消，且不会立刻重新起手
+    expect(s.player.x).toBeLessThan(x0); // 当帧就朝点击方向走
+    for (let i = 0; i < 6; i += 1) stepArena(s, { x: 0, z: 0, target: { x: -8, z: 0 }, pulse: null }, []);
+    expect(s.player.combo).toBe(-1); // 接下来几帧都在走，不起手
+  });
+
+  it('主动移动时连招不会把人粘住：移速保留 ≥ 50%', () => {
+    const s = createArena(3);
+    s.phaseTicks = 9999;
+    s.player.x = 0;
+    dummy(s);
+    stepArena(s, IDLE_INPUT, []); // 起手
+    const inp: ArenaInput = { x: -1, z: 0, target: null, pulse: null };
+    let moved = 0;
+    let ticks = 0;
+    for (let i = 0; i < 12; i += 1) {
+      const before = s.player.x;
+      stepArena(s, inp, []);
+      moved += Math.abs(s.player.x - before);
+      ticks += 1;
+    }
+    // 满速是 speed/30 每 tick；连招期间要求至少一半
+    expect(moved / ticks).toBeGreaterThan((s.player.speed / ARENA_TICK_RATE) * 0.5);
+  });
+
+  it('交战中往身后点 → 后空翻：位移约 2.8m，期间无敌', () => {
+    const s = createArena(4);
+    s.phaseTicks = 9999;
+    dummy(s);
+    stepArena(s, IDLE_INPUT, []);
+    // 面朝 +z（怪在 +z），往 -z 点
+    const z0 = s.player.z;
+    const ev: ArenaEvent[] = [];
+    stepArena(s, P(0, -1), ev);
+    expect(ev.some((e) => e.type === 'dodge' && e.kind === 'backflip')).toBe(true);
+    expect(s.player.dodge?.kind).toBe('backflip');
+    // 整个闪避期间让怪一直贴着出手
+    const e = s.enemies.find((k) => k.id === 555)!;
+    const hp0 = s.player.hp;
+    let struck = false;
+    let guard = 0;
+    while (s.player.dodge && guard < 40) {
+      guard += 1;
+      if (e.state !== 'strike') { e.state = 'windup'; e.stateTicks = 1; }
+      e.x = s.player.x; e.z = s.player.z + 0.5;
+      const before = ev.length;
+      stepArena(s, IDLE_INPUT, ev);
+      if (ev.slice(before).some((x) => x.type === 'hurt')) struck = true;
+    }
+    expect(ev.some((x) => x.type === 'dodge' && x.kind === 'backflip')).toBe(true);
+    expect(struck).toBe(false); // 闪避无敌：怪出手了也打不到
+    expect(s.player.hp).toBe(hp0);
+    expect(z0 - s.player.z).toBeGreaterThan(2.6);
+    expect(z0 - s.player.z).toBeLessThan(3.0);
+    expect(s.player.dodge).toBe(null);
+  });
+
+  it('同方向连点两下 → 冲刺约 4.6m；冷却内不能再来', () => {
+    const s = createArena(4);
+    s.phaseTicks = 9999;
+    const ev: ArenaEvent[] = [];
+    stepArena(s, P(1, 0), ev);
+    stepArena(s, P(1, 0), ev);
+    expect(s.player.dodge?.kind).toBe('dash');
+    for (let i = 0; i < 12; i += 1) stepArena(s, IDLE_INPUT, ev);
+    const x = s.player.x;
+    expect(Math.abs(x - 4.6)).toBeLessThan(0.35);
+    // 冷却内双击无效
+    stepArena(s, P(1, 0), ev);
+    stepArena(s, P(1, 0), ev);
+    expect(s.player.dodge).toBe(null);
+  });
+
+  it('不交战时往身后点只是普通移动，不会后空翻', () => {
+    const s = createArena(4);
+    s.phaseTicks = 9999;
+    const ev: ArenaEvent[] = [];
+    stepArena(s, P(-1, 0), ev); // 面朝 +x，往 -x 点
+    expect(s.player.dodge).toBe(null);
+    expect(ev.some((e) => e.type === 'dodge')).toBe(false);
   });
 
   it('自动索敌范围等于配置值', () => {

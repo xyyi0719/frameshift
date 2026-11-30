@@ -56,6 +56,7 @@ interface Slash {
   spin: number;
 }
 
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
 const CAMERA_DIST = 21;
 const CAMERA_PITCH = 0.72;
 /** 镜头阻尼：距离远时用短时间（收得快），距离近时用长时间（慢慢停）。 */
@@ -215,6 +216,9 @@ export class ArenaScene {
   private readonly alertTex: THREE.CanvasTexture;
   private readonly fxGroup = new THREE.Group();
   private readonly tmp = new THREE.Vector3();
+  private readonly flipAxis = new THREE.Vector3();
+  private readonly flipQ = new THREE.Quaternion();
+  private readonly identityQ = new THREE.Quaternion();
 
   private followX = 0;
   private followZ = 0;
@@ -573,6 +577,28 @@ export class ArenaScene {
     let hop = 0;
     let lunge = 0;
     let lean = 0;
+    // ---- 闪避动作 ----
+    if (p.dodge) {
+      const k = 1 - p.dodge.ticks / p.dodge.total;
+      if (p.dodge.kind === 'backflip') {
+        // 绕身体侧轴向后翻一整圈，带一个起跳
+        const e = easeInOutCubic(k);
+        this.flipAxis.set(-p.dodge.dz, 0, p.dodge.dx);
+        this.flipQ.setFromAxisAngle(this.flipAxis, Math.PI * 2 * e);
+        this.playerPivot.quaternion.copy(this.flipQ);
+        hop = Math.sin(Math.PI * k) * 1.1;
+        lean = 0;
+        lunge = 0;
+      } else {
+        // 冲刺：低姿态前倾 + 青色残影拖尾
+        this.playerPivot.quaternion.copy(this.identityQ);
+        lean = 0.55;
+        lunge = 0.2;
+        this.burst(p.x + (Math.random() - 0.5) * 0.4, 0.5 + Math.random() * 0.6, p.z + (Math.random() - 0.5) * 0.4, 2, 0x7fe9ff, 0.6, 0, 0.9);
+      }
+    } else {
+      this.playerPivot.quaternion.copy(this.identityQ);
+    }
     if (p.combo >= 0) {
       const heavy = p.combo === 2;
       if (p.phase === 'windup') {
@@ -593,11 +619,11 @@ export class ArenaScene {
     if (this.spin >= 0) {
       this.spin = Math.min(1, this.spin + dt / 0.34);
       const k = easeInOutCubic(this.spin);
-      this.playerPivot.rotation.y = k * Math.PI * 2;
+      this.playerPivot.quaternion.setFromAxisAngle(UP_AXIS, k * Math.PI * 2);
       hop = Math.sin(Math.PI * this.spin) * 0.35;
       if (this.spin >= 1) {
         this.spin = -1;
-        this.playerPivot.rotation.y = 0;
+        this.playerPivot.quaternion.copy(this.identityQ);
       }
     }
 
@@ -719,6 +745,11 @@ export class ArenaScene {
         if (v) v.fading = 0.0001;
         this.addShake(0.18);
         return 0.06;
+      }
+      case 'dodge': {
+        this.burst(ev.x, 0.15, ev.z, ev.kind === 'dash' ? 10 : 6, 0xb9a98a, 3.5, 0.8, 0.5);
+        this.addShake(ev.kind === 'dash' ? 0.16 : 0.1);
+        return ev.kind === 'dash' ? 0.03 : 0.04;
       }
       case 'hurt': {
         this.burst(ev.x, 0.9, ev.z, 10, 0xff4a3a, 4.5, 1, 0.5);

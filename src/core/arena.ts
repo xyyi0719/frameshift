@@ -65,6 +65,37 @@ export const AUTO_ATTACK_RANGE = 1.35;
 export const PLAYER_HURT_INVULN = 12;
 export const PLAYER_RADIUS = 0.45;
 
+/* ------------------------------ 闪避 ------------------------------ */
+
+export type DodgeKind = 'dash' | 'backflip';
+
+export interface DodgeSpec {
+  kind: DodgeKind;
+  /** 总位移（米）。 */
+  dist: number;
+  /** 总时长（tick）。 */
+  ticks: number;
+}
+
+/** 后空翻：交战中往后点，向后翻出一段距离。 */
+export const DODGE_BACKFLIP: DodgeSpec = { kind: 'backflip', dist: 2.8, ticks: 14 };
+/** 双击冲刺：短时间内同方向连点两次。 */
+export const DODGE_DASH: DodgeSpec = { kind: 'dash', dist: 4.6, ticks: 11 };
+/** 闪避结束后的冷却（tick）。 */
+export const DODGE_COOLDOWN = 16;
+/** 两次点击间隔不超过这个 tick 数算「双击」。 */
+export const DOUBLE_TAP_TICKS = 11;
+/** 两次点击方向夹角小于这个值算「同方向」。 */
+export const DOUBLE_TAP_ANGLE = 1.0;
+/** 点击方向与面朝方向夹角大于这个值算「向后」。 */
+export const BACKWARD_ANGLE = 1.95;
+/** 敌人进入这个距离就算「交战中」。 */
+export const COMBAT_RANGE = 3.0;
+/** 主动移动时，连招期间的移动速度保留比例（不主动移动时只有 15%）。 */
+export const MOVE_PRIORITY_SCALE = 0.6;
+/** 点击移动后，自动攻击暂停这么多 tick（保证「点了就一定走」）。 */
+export const MOVE_INTENT_TICKS = 10;
+
 export interface PlayerState {
   x: number;
   z: number;
@@ -89,6 +120,14 @@ export interface PlayerState {
   lastStep: number;
   lastAttackTick: number;
   invuln: number;
+  /** 正在进行的闪避。 */
+  dodge: { kind: DodgeKind; ticks: number; total: number; dx: number; dz: number } | null;
+  dodgeCd: number;
+  /** 移动意图倒计时：> 0 时不起手新招。 */
+  attackHold: number;
+  lastPulseTick: number;
+  lastPulseX: number;
+  lastPulseZ: number;
 }
 
 /* ------------------------------ 敌人 ------------------------------ */
@@ -203,9 +242,14 @@ export interface ArenaInput {
   z: number;
   /** 点地移动：走到这个点为止（按住拖动时持续更新）。 */
   target: { x: number; z: number } | null;
+  /**
+   * 「新的一次点击 / 按键」：只在按下的那个 tick 给一次（单位方向）。
+   * 用来做「移动指令优先打断连招」「后空翻」「双击冲刺」。
+   */
+  pulse: { x: number; z: number } | null;
 }
 
-export const IDLE_INPUT: ArenaInput = { x: 0, z: 0, target: null };
+export const IDLE_INPUT: ArenaInput = { x: 0, z: 0, target: null, pulse: null };
 
 export interface PendingSpawn {
   kind: EnemyKind;
@@ -236,6 +280,7 @@ export type ArenaEvent =
   | { type: 'hurt'; x: number; z: number; damage: number }
   | { type: 'spawn'; x: number; z: number; kind: EnemyKind }
   | { type: 'wave'; wave: number; total: number }
+  | { type: 'dodge'; kind: DodgeKind; x: number; z: number; dx: number; dz: number }
   | { type: 'end'; result: 'won' | 'lost' };
 
 /* ------------------------------ 工具 ------------------------------ */
@@ -264,6 +309,8 @@ function norm(x: number, z: number): { x: number; z: number } {
   const l = len(x, z);
   return l < 1e-6 ? { x: 0, z: 0 } : { x: x / l, z: z / l };
 }
+
+const DODGE_DIST: Readonly<Record<DodgeKind, number>> = { dash: DODGE_DASH.dist, backflip: DODGE_BACKFLIP.dist };
 
 export function armorMitigation(def: number): number {
   return 100 / (100 + Math.max(0, def) * 5);
@@ -317,6 +364,12 @@ export function createArena(seed = 1): ArenaState {
       lastStep: COMBO_STEPS.length - 1,
       lastAttackTick: -999,
       invuln: 0,
+      dodge: null,
+      dodgeCd: 0,
+      attackHold: 0,
+      lastPulseTick: -999,
+      lastPulseX: 0,
+      lastPulseZ: 0,
     },
     enemies: [],
     pending: [],
@@ -379,7 +432,7 @@ function updatePlayer(s: ArenaState, input: ArenaInput, events: ArenaEvent[]): v
     const t = input.target;
     const d = len(t.x - p.x, t.z - p.z);
     if (d > 0.1) {
-      input = { x: (t.x - p.x) / d, z: (t.z - p.z) / d, target: t };
+      input = { x: (t.x - p.x) / d, z: (t.z - p.z) / d, target: t, pulse: input.pulse };
     } else {
       input = IDLE_INPUT;
     }
@@ -391,12 +444,77 @@ function updatePlayer(s: ArenaState, input: ArenaInput, events: ArenaEvent[]): v
   let vz = dir.z * inLen;
 
   if (p.invuln > 0) p.invuln -= 1;
+  if (p.dodgeCd > 0) p.dodgeCd -= 1;
+  if (p.attackHold > 0) p.attackHold -= 1;
 
+  // ---- 闪避进行中：按缓出曲线位移，无敌，忽略其他输入 ----
+  if (p.dodge) {
+    const d = p.dodge;
+    const n = d.total;
+    const elapsed = d.total - d.ticks; // 0..n-1
+    // 离散线性缓出：v_i = 2·D·rate·(n - i - 0.5) / n²，n 步位移之和恰好等于 D
+    const v = (2 * DODGE_DIST[d.kind] * ARENA_TICK_RATE * (n - elapsed - 0.5)) / (n * n);
+    p.dx = d.dx * v;
+    p.dz = d.dz * v;
+    p.x += p.dx / ARENA_TICK_RATE;
+    p.z += p.dz / ARENA_TICK_RATE;
+    p.fx = d.dx;
+    p.fz = d.dz;
+    p.moving = true;
+    d.ticks -= 1;
+    if (d.ticks <= 0) {
+      p.dodge = null;
+      p.dodgeCd = DODGE_COOLDOWN;
+    }
+    const limD = ARENA_HALF - PLAYER_RADIUS;
+    p.x = clamp(p.x, -limD, limD);
+    p.z = clamp(p.z, -limD, limD);
+    return;
+  }
+
+  // ---- 新的一次点击 / 按键 ----
+  if (input.pulse) {
+    const now = s.tick;
+    const dx = input.pulse.x;
+    const dz = input.pulse.z;
+    const canDodge = p.dodgeCd <= 0;
+    const inCombat = p.combo >= 0 || nearestEnemy(s, COMBAT_RANGE) !== null;
+    const backAngle = Math.acos(clamp(dx * p.fx + dz * p.fz, -1, 1));
+    const doubleTap = now - p.lastPulseTick <= DOUBLE_TAP_TICKS
+      && Math.acos(clamp(dx * p.lastPulseX + dz * p.lastPulseZ, -1, 1)) <= DOUBLE_TAP_ANGLE;
+
+    if (canDodge && doubleTap) {
+      // 双击同方向：冲刺（意图最明确，优先级最高）
+      p.dodge = { kind: 'dash', ticks: DODGE_DASH.ticks, total: DODGE_DASH.ticks, dx, dz };
+      p.combo = -1;
+      p.phase = 'none';
+      events.push({ type: 'dodge', kind: 'dash', x: p.x, z: p.z, dx, dz });
+    } else if (canDodge && inCombat && backAngle > BACKWARD_ANGLE) {
+      // 后空翻：交战中往身后点
+      p.dodge = { kind: 'backflip', ticks: DODGE_BACKFLIP.ticks, total: DODGE_BACKFLIP.ticks, dx, dz };
+      p.combo = -1;
+      p.phase = 'none';
+      events.push({ type: 'dodge', kind: 'backflip', x: p.x, z: p.z, dx, dz });
+    } else {
+      // 普通点击：立刻打断连招，移动优先
+      p.combo = -1;
+      p.phase = 'none';
+    }
+    p.lastPulseTick = now;
+    p.lastPulseX = dx;
+    p.lastPulseZ = dz;
+    // 移动意图：短暂不起新招，保证点击后一定先走
+    p.attackHold = MOVE_INTENT_TICKS;
+  }
+
+  // ---- 连招 ----
   if (p.combo >= 0) {
+    // 玩家正在主动移动 → 保留大部分移速，不显得被连招「粘住」
+    if (inLen > 0.2 && p.phase !== 'recover') moveScale = MOVE_PRIORITY_SCALE;
     const step = COMBO_STEPS[p.combo];
     const target = s.enemies.find((e) => e.id === p.targetId);
     const alive = target && target.state !== 'dead' ? target : null;
-    moveScale = p.phase === 'recover' ? 0.6 : 0.15;
+    if (!(inLen > 0.2)) moveScale = p.phase === 'recover' ? 0.6 : 0.15;
 
     if (p.phase === 'windup') {
       // 起手时朝目标转身，距离不够就小幅追击
@@ -437,9 +555,9 @@ function updatePlayer(s: ArenaState, input: ArenaInput, events: ArenaEvent[]): v
     p.phaseTicks -= 1;
   }
 
-  // 没在攻击 → 自动索敌起手
-  if (p.combo < 0) {
-    const target = nearestEnemy(s, AUTO_ATTACK_RANGE);
+  // 没在攻击 → 自动索敌起手（刚点过地不起新招；正在赶路时只有贴脸才起手，移动优先）
+  if (p.combo < 0 && p.attackHold <= 0) {
+    const target = nearestEnemy(s, inLen > 0.2 ? AUTO_ATTACK_RANGE * 0.62 : AUTO_ATTACK_RANGE);
     if (target) {
       const next = s.tick - p.lastAttackTick > COMBO_RESET_TICKS ? 0 : (p.lastStep + 1) % COMBO_STEPS.length;
       const d = norm(target.x - p.x, target.z - p.z);
@@ -617,7 +735,7 @@ function updateEnemies(s: ArenaState, events: ArenaEvent[]): void {
         e.stateTicks = ENEMY_STRIKE_TICKS;
         // 出手瞬间结算：还在范围内才打得到
         const reach = ENEMY_REACH + e.radius;
-        if (len(p.x - e.x, p.z - e.z) <= reach && p.invuln <= 0) {
+        if (len(p.x - e.x, p.z - e.z) <= reach && p.invuln <= 0 && !p.dodge) {
           const damage = Math.max(1, Math.round(e.atk * armorMitigation(p.def)));
           p.hp = Math.max(0, p.hp - damage);
           p.invuln = PLAYER_HURT_INVULN;
@@ -740,6 +858,7 @@ export function arenaHash(s: ArenaState): string {
   mix(p.z);
   mix(p.hp);
   mix(p.combo);
+  mix(p.dodge ? 1 : 0);
   for (const e of s.enemies) {
     mix(e.id);
     mix(e.x);

@@ -55,6 +55,8 @@ export class ArenaScreen {
   private readonly hurtFlash: HTMLElement;
   private target: { x: number; z: number } | null = null;
   private pointerDown = false;
+  /** 新的一次点击 / 按键（只给下一个模拟步用一次）。 */
+  private pulse: { x: number; z: number } | null = null;
 
   private readonly keys = new Set<string>();
   private accumulator = 0;
@@ -105,7 +107,7 @@ export class ArenaScreen {
     this.hud.append(this.comboText);
     this.el.append(this.hud);
 
-    const hint = el('div', 'control-hint', '点击地图移动（按住拖动可转向）· WASD 也可 · P 暂停 · R 重开 · 攻击自动');
+    const hint = el('div', 'control-hint', '点击移动（随时打断攻击）· 战斗中往身后点 = 后空翻 · 同方向连点两下 = 冲刺 · P 暂停 · R 重开');
     this.el.append(hint);
 
     // ---- 飘字 ----
@@ -139,7 +141,7 @@ export class ArenaScreen {
       el('div', 'eyebrow', 'ARENA SLICE · 俯视割草战斗场景'),
       el('h1', '', '拼装小鸡'),
       el('p', 'lead', '你只管走位，小鸡自己会啄、会砍、会甩尾巴。清空三波小怪就赢。'),
-      el('p', 'controls', '点一下地图就走过去，按住拖动可以持续转向；也可以用 WASD / 方向键'),
+      el('p', 'controls', '点一下地图就走过去（随时打断攻击）· 交战中往身后点 = 后空翻 · 同方向连点两下 = 冲刺闪避'),
     );
     const btn = el('button', 'btn primary big', '开始战斗');
     btn.type = 'button';
@@ -229,6 +231,7 @@ export class ArenaScreen {
 
 
   private onKeyDown = (ev: KeyboardEvent): void => {
+    if (ev.repeat) return ev.preventDefault();
     if (ev.code === 'KeyP' || ev.code === 'Escape') {
       ev.preventDefault();
       this.togglePause();
@@ -247,6 +250,14 @@ export class ArenaScreen {
       }
     }
     this.keys.add(ev.code);
+    // 新按键算一次「脉冲」：方向由这个键决定（用于打断连招 / 后空翻 / 双击冲刺）
+    const kx = ev.code === 'KeyD' || ev.code === 'ArrowRight' ? 1 : ev.code === 'KeyA' || ev.code === 'ArrowLeft' ? -1 : 0;
+    const kz = ev.code === 'KeyS' || ev.code === 'ArrowDown' ? 1 : ev.code === 'KeyW' || ev.code === 'ArrowUp' ? -1 : 0;
+    if (kx !== 0 || kz !== 0) {
+      const l = Math.hypot(kx, kz);
+      this.pulse = { x: kx / l, z: kz / l };
+      this.clearTarget();
+    }
   };
 
   private onKeyUp = (ev: KeyboardEvent): void => {
@@ -273,6 +284,12 @@ export class ArenaScreen {
     if (!pt) return;
     this.pointerDown = true;
     this.setTarget(pt);
+    // 点击方向 = 点相对小鸡的方向
+    const p = this.state.player;
+    const dx = pt.x - p.x;
+    const dz = pt.z - p.z;
+    const l = Math.hypot(dx, dz);
+    this.pulse = l > 0.3 ? { x: dx / l, z: dz / l } : { x: p.fx, z: p.fz };
     try {
       this.scene.renderer.domElement.setPointerCapture(ev.pointerId);
     } catch {
@@ -309,14 +326,16 @@ export class ArenaScreen {
     if (k.has('KeyD') || k.has('ArrowRight')) x += 1;
     if (k.has('KeyW') || k.has('ArrowUp')) z -= 1;
     if (k.has('KeyS') || k.has('ArrowDown')) z += 1;
+    const pulse = this.pulse;
+    this.pulse = null;
     if (x !== 0 || z !== 0) {
       // 键盘优先，并取消点地目标
       this.clearTarget();
-      return { x, z, target: null };
+      return { x, z, target: null, pulse };
     }
     const p = this.state.player;
     if (this.target && Math.hypot(this.target.x - p.x, this.target.z - p.z) < ARRIVE) this.clearTarget();
-    return { x: 0, z: 0, target: this.target };
+    return { x: 0, z: 0, target: this.target, pulse };
   }
 
   /* ------------------------------ 每帧 ------------------------------ */
