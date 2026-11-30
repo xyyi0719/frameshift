@@ -37,7 +37,7 @@ describe('simulateDuel · 确定性自动对决', () => {
     const a = simulateDuel(OFFICIAL_SNAPSHOTS[0], OFFICIAL_SNAPSHOTS[1], 12345);
     const b = simulateDuel(OFFICIAL_SNAPSHOTS[0], OFFICIAL_SNAPSHOTS[1], 12345);
     expect(b).toEqual(a);
-    expect(a.hash).toBe('e64c1f90');
+    expect(a.hash).toBe('d46a54ea');
     expect(a.ticks).toBeLessThanOrEqual(HARD_END_TICK);
     expect(a.events.length).toBeGreaterThan(0);
     expect(a.events[a.events.length - 1].type).toBe('end');

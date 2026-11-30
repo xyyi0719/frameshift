@@ -186,3 +186,102 @@ export function resolveAttack(input: AttackInput, ctx: AttackContext): AttackOut
     effects,
   };
 }
+
+/* ==========================================================================
+ * PvE 关卡单次命中（API 给界面层复用，避免 UI 自己拼 AttackInput）
+ * ========================================================================== */
+
+export type PveSide = 'player' | 'enemy';
+
+/** 攻击方（玩家或敌人）本招式的有效参数。 */
+export interface PveAttacker {
+  /** 最终 ATK（通常取 CreatureStats.atk）。 */
+  readonly stats: { readonly atk: number };
+  /** 招式倍率；缺省 1。 */
+  readonly multiplier?: number;
+  /** 是否可命中空中目标（长舌/炮口/电尾等）。 */
+  readonly canHitAir?: boolean;
+  readonly radarLock?: boolean;
+  readonly guaranteedLock?: boolean;
+  readonly armorPierce?: boolean;
+  readonly critBoost?: boolean;
+  /** 真伤：跳过护甲。 */
+  readonly trueDamage?: boolean;
+  /** 命中后效开关。 */
+  readonly effects?: {
+    readonly poison?: boolean;
+    readonly slow?: boolean;
+    readonly knockback?: boolean;
+  };
+}
+
+/** 受击方当前状态。 */
+export interface PveTarget {
+  readonly stats: { readonly def: number; readonly hp: number };
+  readonly maxHp: number;
+  /** 离地高度（m）。 */
+  readonly y?: number;
+  /** 本 tick 是否处于 S 类举盾态。 */
+  readonly shielding?: boolean;
+  /** 闪避贡献 0~1（多件叠加内部封顶 35%）。 */
+  readonly dodge?: number;
+  readonly shield?: number;
+  readonly reflectRatio?: number;
+  readonly steady?: boolean;
+  readonly ironFortress?: boolean;
+  readonly reviveAvailable?: boolean;
+}
+
+export interface PveHitContext {
+  readonly attacker: PveAttacker;
+  readonly target: PveTarget;
+  /** 当前 tick（25s = 750 起过载；也可直接传 enrageMul）。 */
+  readonly tick?: number;
+  readonly enrageMul?: number;
+}
+
+/**
+ * 关卡用单次命中：把 PvE 的“攻击方 stats + 招式标签 + 受击方状态”
+ * 收敛成一个纯函数，内部复用同一条 8 步伤害管线。
+ * 返回结构与 resolveAttack 完全一致，UI 只消费 AttackOutcome。
+ */
+export function pveHit(
+  attacker: PveSide,
+  ctx: PveHitContext,
+  rng: Rng,
+): AttackOutcome {
+  void attacker;
+  const tick = Math.max(0, Math.floor(finite(ctx.tick, 0)));
+  const enrageMul =
+    ctx.enrageMul !== undefined
+      ? Math.max(1, finite(ctx.enrageMul, 1))
+      : tick >= 750
+        ? Math.pow(1.15, (tick - 750) / 30)
+        : 1;
+
+  return resolveAttack(
+    {
+      atk: Math.max(0, finite(ctx.attacker.stats.atk, 0)),
+      multiplier: ctx.attacker.multiplier,
+      canHitAir: ctx.attacker.canHitAir,
+      radarLock: ctx.attacker.radarLock,
+      guaranteedLock: ctx.attacker.guaranteedLock,
+      armorPierce: ctx.attacker.armorPierce,
+      critBoost: ctx.attacker.critBoost,
+      trueDamage: ctx.attacker.trueDamage,
+      effects: ctx.attacker.effects,
+      targetDef: Math.max(0, finite(ctx.target.stats.def, 0)),
+      targetY: ctx.target.y,
+      targetShielding: ctx.target.shielding,
+      targetDodge: ctx.target.dodge,
+      targetShield: ctx.target.shield,
+      targetHp: ctx.target.stats.hp,
+      targetMaxHp: ctx.target.maxHp,
+      reflectRatio: ctx.target.reflectRatio,
+      steady: ctx.target.steady,
+      ironFortress: ctx.target.ironFortress,
+      reviveAvailable: ctx.target.reviveAvailable,
+    },
+    { rng, tick, enrageMul },
+  );
+}
