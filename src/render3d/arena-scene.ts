@@ -116,7 +116,7 @@ interface Slash {
 }
 
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
-const CAMERA_DIST = 21;
+const CAMERA_DIST = 25.5;
 const CAMERA_PITCH = 0.72;
 /** 镜头阻尼：距离远时用短时间（收得快），距离近时用长时间（慢慢停）。 */
 const CAM_SMOOTH_FAR = 0.22;
