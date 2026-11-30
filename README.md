@@ -2,7 +2,7 @@
 
 > 夜色荒地上，一只小鸡被亡灵兵围住，自己会横斩、回斩、旋风斩。**点一下地图，它就走过去打。**
 
-当前仓库是一个**垂直切片**：一个《亡灵杀手：夏侯惇》式的斜 45° 俯视割草战斗场景。
+当前仓库是一个**垂直切片**：一个《亡灵杀手：夏侯惇》式的斜 45° 俯视割草战斗场景。进度、待办与决策见 [Agent.md](Agent.md)。
 
 ## 运行 / Run
 
@@ -30,10 +30,10 @@ npm run typecheck  # 只做类型检查
 ## 目录
 
 ```
-src/core/arena.ts          战场核心模拟（30Hz 确定性，可单测可回放）
+src/core/arena.ts          战场核心模拟（30Hz 确定性）：移动、连招、羽毛弹、闪避、敌人 AI、波次
 src/core/creature|layout|stats|synergies.ts   零件装配逻辑（供模型渲染预设配装）
 src/data/parts.ts          36 件零件表
-src/render3d/arena-scene.ts   俯视相机、夜色战场、模型同步、打击特效
+src/render3d/arena-scene.ts   俯视相机、夜色战场、攻击关键姿态、模型同步、打击特效
 src/render3d/undead.ts        亡灵兵（骷髅武士）模型
 src/render3d/chick|geometry|materials|parts.ts   小鸡与零件的程序化模型
 src/ui/arena-screen.ts     输入、HUD、飘字、遮罩
