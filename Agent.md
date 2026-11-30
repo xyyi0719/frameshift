@@ -271,6 +271,14 @@ B 汇报的手动通关 `72 HP` 使用的是全件试装满配 build，新玩家
 6. 文档未给的数值（两关 BOSS 的 HP/ATK/SPD、若干前摇/后摇、甩尾半径、小怪数值）为显式默认，**待平衡确认**。
 7. `09` 里的旧首通源质表与 `P-061` 口径（首通 20 等）不一致，本轮按 P-061 实现。
 
+**实现交付（2026-11-30 02:05 UTC，万坤封神榜纯逻辑第一阶段）**：
+
+- 新增 `snapshot.ts`（封存/分池/5 风格识别/合法性校验/内容指纹）、`combat.ts`（09 §3.1 八步伤害管线）、`duel.ts`（24m、30Hz、P0~P5 简化 AI、25s 过载、45s 硬终结、同归于尽平局、零件贡献/战报 keyTag）、`rank.ts`（7 段位、积分、连胜、降段保护、赛季、每日低保）、`opponent.ts`（12 套官方种子本地对手池 + OpponentProvider）。
+- 存档 schema **v4**：新增 `snapshots/snapshotArchive/rank/tutorialCompleted`；v1/v2/v3 迁移保留旧字段，快照超 `conveniences.snapshotSlots` 自动转 archive（P-065）。
+- **默认 / 待确认数值**：① 除浅滩外所有段位胜 +25 / 负 -10（文档只给浅滩，其余待 09 终定）；② 3 连胜起额外 +5（文档未给数值）；③ 赛季纪元取 `2026-01-01 UTC`、28 天一季（文档只说 4 周）；④ 决斗 AI 的攻击/技能节奏（攻击 120 tick、爆发 240 tick）、反应 CD 采用 12 的 2.6s（09 §3.2 写 2.2s，存在冲突）；⑤ 过载按每秒 ×1.15 叠乘实现（09 表述）；⑥ 风格识别把 12 的 `sky_turret/guaranteed_lock/rocket_headbutt/meat_grinder/iron_fortress` 映射到现有 combo/trait；⑦ 无后端只实现本地官方种子池，真实匹配留 OpponentProvider。
+- 实测 12 套种子 132 个有序对局：15~30s 占比 **9.8%**、中位 4.0s、平均 7.6s、最长 28.0s、平局 6 场；同池胜率出现明显偏向（堡垒/弹球 100%，刺球 0%），当前 AI 为简化版，不作为平衡结论。
+- 门禁：`npm test` 165/165、`npx tsc --noEmit`、`npm run build` 全绿。
+
 **实现交付（2026-11-28 18:05 UTC，远征状态机 + 断点存档 v3）**：
 
 - 新增 `src/core/expedition.ts`：`startExpedition / beginStage / completeStage / dieInStage / interruptDuringStage / abandonExpedition / checkpoint / lootSeedFor / practiceSeed / practiceLootSeed`；一命、整局 1 次关中退出重开、三选一确定性种子、第 8 关完成结束远征。

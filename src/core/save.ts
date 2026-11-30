@@ -8,11 +8,15 @@
 import type { ClearedLevelRecord, CodexSave, Conveniences, EconomySave } from './economy';
 import { defaultCodex, defaultConveniences } from './economy';
 import type { ExpeditionState } from './expedition';
+import type { CreatureSnapshot } from './snapshot';
+import { validateSnapshot } from './snapshot';
+import type { RankState } from './rank';
+import { defaultRankState } from './rank';
 
 /** 与 UI 现有 localStorage 键保持一致。 */
 export const SAVE_STORAGE_KEY = 'build-a-chick.economy.v1';
 /** 当前存档结构版本；缺失时按 0 迁移。 */
-export const SAVE_SCHEMA_VERSION = 3;
+export const SAVE_SCHEMA_VERSION = 4;
 
 export interface SaveStorage {
   getItem(key: string): string | null;
@@ -30,6 +34,10 @@ export interface SaveData extends EconomySave {
   readonly conveniences: Conveniences;
   readonly unlockedParts: readonly string[];
   readonly expedition: ExpeditionState | null;
+  readonly snapshots: readonly CreatureSnapshot[];
+  readonly snapshotArchive: readonly CreatureSnapshot[];
+  readonly rank: RankState;
+  readonly tutorialCompleted: boolean;
 }
 
 function finiteInt(value: unknown, fallback = 0): number {
@@ -86,6 +94,58 @@ function normalizeExpedition(value: unknown): ExpeditionState | null {
   return value as ExpeditionState;
 }
 
+function normalizeSnapshotList(value: unknown): CreatureSnapshot[] {
+  if (!Array.isArray(value)) return [];
+  const out: CreatureSnapshot[] = [];
+  for (const entry of value) {
+    const validated = validateSnapshot(entry);
+    if (validated.ok) out.push(validated.snapshot);
+  }
+  return out;
+}
+
+function splitSnapshots(
+  value: unknown,
+  archiveValue: unknown,
+  capacity: number,
+): { snapshots: CreatureSnapshot[]; archive: CreatureSnapshot[] } {
+  const all = normalizeSnapshotList(value);
+  const archive = normalizeSnapshotList(archiveValue);
+  const existingArchiveIds = new Set(archive.map((snap) => snap.id));
+  const snapshots = all.slice(0, capacity);
+  for (const snap of all.slice(capacity)) {
+    if (!existingArchiveIds.has(snap.id)) {
+      archive.push(snap);
+      existingArchiveIds.add(snap.id);
+    }
+  }
+  return { snapshots, archive };
+}
+
+function normalizeRank(value: unknown): RankState {
+  const fallback = defaultRankState();
+  if (typeof value !== 'object' || value === null) return fallback;
+  const r = value as Record<string, unknown>;
+  const dailyRaw =
+    typeof r.daily === 'object' && r.daily !== null ? (r.daily as Record<string, unknown>) : {};
+  const reached = Array.isArray(r.reachedDivisions)
+    ? [...new Set(r.reachedDivisions.filter((x): x is number => typeof x === 'number'))]
+    : [1];
+  return {
+    score: finiteInt(r.score, 0),
+    wins: finiteInt(r.wins, 0),
+    losses: finiteInt(r.losses, 0),
+    streak: finiteInt(r.streak, 0),
+    demotionShield: finiteInt(r.demotionShield, 0),
+    daily: {
+      day: typeof dailyRaw.day === 'string' ? dailyRaw.day : '',
+      matches: finiteInt(dailyRaw.matches, 0),
+      claimed: dailyRaw.claimed === true,
+    },
+    reachedDivisions: reached.length ? reached : [1],
+  };
+}
+
 function normalizeConveniences(value: unknown): Conveniences {
   const fallback = defaultConveniences();
   if (typeof value !== 'object' || value === null) return fallback;
@@ -122,6 +182,16 @@ export function migrateSave(raw: unknown): SaveData {
     conveniences: normalizeConveniences(obj.conveniences),
     unlockedParts: normalizeUnlockedParts(obj.unlockedParts),
     expedition: normalizeExpedition(obj.expedition),
+    ...(() => {
+      const conveniences = normalizeConveniences(obj.conveniences);
+      const split = splitSnapshots(obj.snapshots, obj.snapshotArchive, conveniences.snapshotSlots);
+      return {
+        snapshots: split.snapshots,
+        snapshotArchive: split.archive,
+        rank: normalizeRank(obj.rank),
+        tutorialCompleted: obj.tutorialCompleted === true,
+      };
+    })(),
   };
 }
 
@@ -133,6 +203,10 @@ function defaultEconomyFields(): Pick<
   | 'conveniences'
   | 'unlockedParts'
   | 'expedition'
+  | 'snapshots'
+  | 'snapshotArchive'
+  | 'rank'
+  | 'tutorialCompleted'
 > {
   return {
     codex: defaultCodex(),
@@ -141,6 +215,10 @@ function defaultEconomyFields(): Pick<
     conveniences: defaultConveniences(),
     unlockedParts: [],
     expedition: null,
+    snapshots: [],
+    snapshotArchive: [],
+    rank: defaultRankState(),
+    tutorialCompleted: false,
   };
 }
 
@@ -168,6 +246,16 @@ export function writeSave(storage: SaveStorage, save: EconomySave): void {
       conveniences: normalizeConveniences(save.conveniences),
       unlockedParts: normalizeUnlockedParts(save.unlockedParts),
       expedition: normalizeExpedition(save.expedition),
+      ...(() => {
+        const conveniences = normalizeConveniences(save.conveniences);
+        const split = splitSnapshots(save.snapshots, save.snapshotArchive, conveniences.snapshotSlots);
+        return {
+          snapshots: split.snapshots,
+          snapshotArchive: split.archive,
+          rank: normalizeRank(save.rank),
+          tutorialCompleted: save.tutorialCompleted === true,
+        };
+      })(),
     };
     storage.setItem(SAVE_STORAGE_KEY, JSON.stringify(data));
   } catch {

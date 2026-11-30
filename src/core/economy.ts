@@ -133,6 +133,14 @@ export interface EconomySave {
   readonly unlockedParts?: readonly string[];
   /** 远征断点；null/缺省 = 没有进行中的远征。 */
   readonly expedition?: import('./expedition').ExpeditionState | null;
+  /** 可参战快照仓库（容量 = conveniences.snapshotSlots）。 */
+  readonly snapshots?: readonly import('./snapshot').CreatureSnapshot[];
+  /** 超容量/赛季归档的只读快照（P-065）。 */
+  readonly snapshotArchive?: readonly import('./snapshot').CreatureSnapshot[];
+  /** 排位状态（万坤封神榜）。 */
+  readonly rank?: import('./rank').RankState;
+  /** 新手教学是否已完成（10 要求：完成后新远征静默跳过教学）。 */
+  readonly tutorialCompleted?: boolean;
 }
 
 export function defaultCodex(): CodexSave {

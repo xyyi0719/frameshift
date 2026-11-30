@@ -3,6 +3,7 @@ import {
   SAVE_SCHEMA_VERSION,
   SAVE_STORAGE_KEY,
   defaultConveniences,
+  defaultRankState,
   loadSave,
   migrateSave,
   removeSave,
@@ -29,13 +30,17 @@ function defaultSave(): SaveData {
     conveniences: defaultConveniences(),
     unlockedParts: [],
     expedition: null,
+    snapshots: [],
+    snapshotArchive: [],
+    rank: defaultRankState(),
+    tutorialCompleted: false,
   };
 }
 
 describe('save（schema v3）', () => {
   it('键名沿用 UI 现有 key；schemaVersion=2；写读往返', () => {
     expect(SAVE_STORAGE_KEY).toBe('build-a-chick.economy.v1');
-    expect(SAVE_SCHEMA_VERSION).toBe(3);
+    expect(SAVE_SCHEMA_VERSION).toBe(4);
 
     const storage = new MemoryStorage();
     expect(loadSave(storage)).toEqual(defaultSave());
@@ -49,7 +54,7 @@ describe('save（schema v3）', () => {
       conveniences: { rerollLevel: 2, startingPick: true, snapshotSlots: 5 },
     });
     const parsed = JSON.parse(storage.raw().get(SAVE_STORAGE_KEY) as string) as SaveData;
-    expect(parsed.schemaVersion).toBe(3);
+    expect(parsed.schemaVersion).toBe(4);
 
     const loaded = loadSave(storage);
     expect(loaded.source).toBe(42);
@@ -66,7 +71,7 @@ describe('save（schema v3）', () => {
       JSON.stringify({ schemaVersion: 1, source: 15, clearedLevels: { 'stage-1': { stars: 2, cleared: true } } }),
     );
     const loaded = loadSave(storage);
-    expect(loaded.schemaVersion).toBe(3);
+    expect(loaded.schemaVersion).toBe(4);
     expect(loaded.source).toBe(15);
     expect(loaded.clearedLevels['stage-1'].stars).toBe(2);
     expect(loaded.codex).toEqual({ seen: [], defeated: {} });
@@ -75,6 +80,10 @@ describe('save（schema v3）', () => {
     expect(loaded.conveniences).toEqual({ rerollLevel: 0, startingPick: false, snapshotSlots: 3 });
     expect(loaded.unlockedParts).toEqual([]);
     expect(loaded.expedition).toBeNull();
+    expect(loaded.snapshots).toEqual([]);
+    expect(loaded.snapshotArchive).toEqual([]);
+    expect(loaded.rank.score).toBe(0);
+    expect(loaded.tutorialCompleted).toBe(false);
   });
 
   it('v2 档迁移：保留 codex / 便利 / 星箱，补 unlockedParts 与 expedition', () => {
@@ -92,7 +101,7 @@ describe('save（schema v3）', () => {
       }),
     );
     const loaded = loadSave(storage);
-    expect(loaded.schemaVersion).toBe(3);
+    expect(loaded.schemaVersion).toBe(4);
     expect(loaded.source).toBe(30);
     expect(loaded.clearedLevels['stage-2'].stars).toBe(3);
     expect(loaded.codex.seen).toEqual(['amoeba']);
@@ -101,6 +110,37 @@ describe('save（schema v3）', () => {
     expect(loaded.conveniences).toEqual({ rerollLevel: 1, startingPick: true, snapshotSlots: 4 });
     expect(loaded.unlockedParts).toEqual([]);
     expect(loaded.expedition).toBeNull();
+    expect(loaded.snapshots).toEqual([]);
+    expect(loaded.snapshotArchive).toEqual([]);
+    expect(loaded.rank.score).toBe(0);
+    expect(loaded.tutorialCompleted).toBe(false);
+  });
+
+  it('v3 档迁移：保留远征/解锁/便利，补 snapshots/rank/tutorial', () => {
+    const storage = new MemoryStorage();
+    storage.setItem(
+      SAVE_STORAGE_KEY,
+      JSON.stringify({
+        schemaVersion: 3,
+        source: 40,
+        clearedLevels: {},
+        codex: { seen: [], defeated: {} },
+        codexMilestonesClaimed: [],
+        starChestsClaimed: [],
+        conveniences: { rerollLevel: 2, startingPick: false, snapshotSlots: 5 },
+        unlockedParts: ['legs.frog'],
+        expedition: null,
+      }),
+    );
+    const loaded = loadSave(storage);
+    expect(loaded.schemaVersion).toBe(4);
+    expect(loaded.source).toBe(40);
+    expect(loaded.unlockedParts).toEqual(['legs.frog']);
+    expect(loaded.conveniences.snapshotSlots).toBe(5);
+    expect(loaded.snapshots).toEqual([]);
+    expect(loaded.snapshotArchive).toEqual([]);
+    expect(loaded.rank).toEqual(defaultRankState());
+    expect(loaded.tutorialCompleted).toBe(false);
   });
 
   it('损坏 JSON / 非法字段回落安全值', () => {
@@ -130,6 +170,9 @@ describe('save（schema v3）', () => {
     });
     expect(migrated.unlockedParts).toEqual([]);
     expect(migrated.expedition).toBeNull();
+    expect(migrated.snapshots).toEqual([]);
+    expect(migrated.snapshotArchive).toEqual([]);
+    expect(migrated.tutorialCompleted).toBe(false);
   });
 
   it('storage 抛异常时不崩；removeSave 生效', () => {
