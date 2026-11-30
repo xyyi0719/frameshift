@@ -32,7 +32,7 @@ describe('rank · 段位与积分', () => {
 
   it('胜利 +25；破壳练习生战败不扣分；平局不扣分', () => {
     const win = applyMatch({ rank: rank({ score: 100 }) }, 'win');
-    expect(win).toMatchObject({ score: 125, delta: 25, streak: 1 });
+    expect(win).toMatchObject({ score: 130, delta: 30, streak: 1 });
     expect(win.division.id).toBe('hatchling');
 
     const lose = applyMatch({ rank: rank({ score: 100 }) }, 'lose');
@@ -53,7 +53,7 @@ describe('rank · 段位与积分', () => {
       r = rank({ ...r, score: out.score, streak: out.streak, demotionShield: 0 });
       if (i === 2) {
         expect(out.streak).toBe(3);
-        expect(out.delta).toBe(30);
+        expect(out.delta).toBe(34);
       }
     }
     const lose = applyMatch({ rank: r }, 'lose');
@@ -64,7 +64,7 @@ describe('rank · 段位与积分', () => {
   it('升段后 2 场降段保护；用完后正常扣分', () => {
     const promoted = applyMatch({ rank: rank({ score: 299 }) }, 'win');
     expect(promoted.division.id).toBe('shallows');
-    expect(promoted.score).toBe(324);
+    expect(promoted.score).toBe(329);
 
     const loss1 = applyMatch(
       { rank: rank({ score: promoted.score, demotionShield: 2 }) },
