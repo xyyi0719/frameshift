@@ -18,9 +18,9 @@ import type {
 } from './types';
 import { SLOT_IDS } from './types';
 
-export const BASE_HP = 30;
-export const BASE_ATK = 4;
-export const BASE_CAPACITY = 10;
+export const BASE_HP = 100;
+export const BASE_ATK = 10;
+export const BASE_CAPACITY = 14;
 /** 1 阶基础 / 2 阶变色强化 / 3 阶满级粒子觉醒（P-026）。 */
 export const LEVEL_SCALE = [1, 1.35, 1.75] as const;
 
@@ -70,9 +70,12 @@ function resolve(
 
   let mass = 0;
   let bodySize = 0;
-  let bodyHp = 0;
-  let beakAtk = 0;
   let hasAirHitPart = false;
+
+  // §2.2：躯干 1/2/3 种拼色的面板/质量/尺寸折算。
+  const bodyCount = (creature.slots.body ?? []).filter((p) => byId.has(p.defId)).length;
+  const bodyStatWeight = bodyCount <= 1 ? 1 : bodyCount === 2 ? 0.65 : 0.5;
+  const bodyMassWeight = bodyCount <= 1 ? 1 : bodyCount === 2 ? 0.8 : 0.75;
 
   for (const slot of SLOT_IDS) {
     const instances: readonly PartInstance[] = creature.slots[slot] ?? [];
@@ -84,20 +87,15 @@ function resolve(
       slotCounts[slot] += 1;
       slotIds[slot].add(def.id);
       allIds.add(def.id);
-      mass += def.mass;
+      const statWeight = slot === 'body' ? bodyStatWeight : 1;
+      mass += def.mass * (slot === 'body' ? bodyMassWeight : 1);
 
-      if (slot === 'body') {
-        bodySize += def.size;
-        bodyHp += Math.round((def.stats.hp ?? 0) * scale);
-      }
-      if (slot === 'beak') {
-        beakAtk += Math.round((def.stats.atk ?? 0) * scale);
-      }
+      if (slot === 'body') bodySize += def.size * bodyStatWeight;
       if (def.canHitAir) hasAirHitPart = true;
 
       for (const key of STAT_KEYS) {
         const increment = def.stats[key] ?? 0;
-        totals[key] += Math.round(increment * scale);
+        totals[key] += Math.round(increment * scale * statWeight);
       }
       for (const tag of def.tags) tags.add(tag);
       for (const tr of def.traits) traits.add(tr);
@@ -105,18 +103,22 @@ function resolve(
     }
   }
 
-  const capacity = BASE_CAPACITY + bodySize * 4;
-  const massRatio = capacity > 0 ? clamp(mass / (capacity * 1.4), 0, 0.55) : 0.55;
+  const capacity = Math.round(BASE_CAPACITY + bodySize * 4);
+  const massRatio = capacity > 0 ? clamp(mass / (capacity * 1.45), 0, 0.5) : 0.5;
 
-  // 黄金王冠光环加成（P-024）
-  const crownMul = traits.has('crown_aura') ? 1.15 : 1;
+  // 黄金王冠光环：按王冠阶数取 1.08 / 1.12 / 1.16（§2.2 第 4 步）。
+  let crownLevel = 0;
+  for (const part of creature.slots.crest ?? []) {
+    if (part.defId === 'crest.crown') crownLevel = Math.max(crownLevel, part.level);
+  }
+  const crownMul = crownLevel >= 3 ? 1.16 : crownLevel === 2 ? 1.12 : crownLevel === 1 ? 1.08 : 1;
 
   const stats: CreatureStats = {
     v: 1,
-    hp: Math.round((BASE_HP + totals.hp + Math.round(bodyHp * 0.5)) * crownMul),
-    atk: Math.round((BASE_ATK + totals.atk + Math.round(beakAtk * 0.5)) * crownMul),
+    hp: Math.round((BASE_HP + totals.hp) * crownMul),
+    atk: Math.round((BASE_ATK + totals.atk) * crownMul),
     def: Math.round(totals.def * crownMul),
-    spd: clamp(Math.round((100 + totals.spd * 4) * (1 - massRatio)), 25, 320),
+    spd: clamp(Math.round((100 + totals.spd * 3) * (1 - massRatio)), 40, 220),
     mass,
     capacity,
     tags: [],
@@ -222,10 +224,19 @@ function resolve(
     return true;
   };
 
-  for (const rule of synergies) {
-    if (!matchRule(rule)) continue;
-    applyEffect(rule.effect);
-    for (const extra of rule.extraEffects ?? []) applyEffect(extra);
+  const matched = synergies.filter((rule) => matchRule(rule));
+  // §2.2 第 5 步：先加值（含 grant/解锁），再乘区。
+  for (const rule of matched) {
+    if (rule.effect.type !== 'statMul') applyEffect(rule.effect);
+    for (const extra of rule.extraEffects ?? []) {
+      if (extra.type !== 'statMul') applyEffect(extra);
+    }
+  }
+  for (const rule of matched) {
+    if (rule.effect.type === 'statMul') applyEffect(rule.effect);
+    for (const extra of rule.extraEffects ?? []) {
+      if (extra.type === 'statMul') applyEffect(extra);
+    }
     notes.push({ ruleId: rule.id, tone: rule.ui.tone, text: rule.ui.text });
     combos.push(rule.id);
   }
@@ -233,7 +244,6 @@ function resolve(
   const hasBioWing = tags.has('bio_wing');
   const hasJet = traits.has('jet_boost');
   const overloaded = mass > capacity;
-  // 喷气推进翼无视超重强行浮空；生物翼超重或触发太沉冲突则 grounded
   const grounded = !hasJet && (tags.has('grounded') || (hasBioWing && overloaded));
   const canGlide = (traits.has('glide') || tags.has('glide')) && !grounded;
   const canJump = traits.has('jump') || tags.has('jump');

@@ -31,5 +31,5 @@ export * from './stars';
 export * from './loot';
 export * from './stage3';
 
-export { PART_DEFS, PART_BY_ID, PARTS_BY_SLOT } from '../data/parts';
+export { PART_DEFS, PART_BY_ID, PARTS_BY_SLOT, PART_LV3_EFFECTS } from '../data/parts';
 export * from '../data/presets';

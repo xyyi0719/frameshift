@@ -18,13 +18,13 @@ export const SYNERGIES: readonly SynergyRule[] = [
     },
     effect: { type: 'grantTrait', trait: 'rocket_headbutt' },
     extraEffects: [
-      { type: 'statMul', stat: 'atk', mul: 1.25 },
+      { type: 'statMul', stat: 'atk', mul: 1.2 },
       { type: 'statAdd', stat: 'spd', add: 15 },
     ],
     ui: {
       tone: 'buff',
       text: {
-        zh: '彩蛋 · 火箭头槌：喷气+犀牛角，冲锋破防 ATK+25%',
+        zh: '彩蛋 · 火箭头槌：喷气+犀牛角，冲锋破防 ATK+20%',
         en: 'Combo · Rocket Headbutt: Jet + Rhino Horn, +25% ATK',
       },
     },
@@ -39,11 +39,11 @@ export const SYNERGIES: readonly SynergyRule[] = [
       anyIds: ['beak.chainsaw', 'wings.mantis'],
     },
     effect: { type: 'grantTrait', trait: 'meat_grinder' },
-    extraEffects: [{ type: 'statMul', stat: 'atk', mul: 1.22 }],
+    extraEffects: [{ type: 'statMul', stat: 'atk', mul: 1.2 }],
     ui: {
       tone: 'buff',
       text: {
-        zh: '彩蛋 · 贴脸绞肉机：触手粘人+高频锯/镰，ATK+22%',
+        zh: '彩蛋 · 贴脸绞肉机：触手粘人+高频锯/镰，ATK+20%',
         en: 'Combo · Grinder: Tentacles + Saw/Scythes, +22% ATK',
       },
     },
@@ -58,7 +58,7 @@ export const SYNERGIES: readonly SynergyRule[] = [
       },
     },
     effect: { type: 'grantTrait', trait: 'sky_turret' },
-    extraEffects: [{ type: 'statMul', stat: 'atk', mul: 1.18 }],
+    extraEffects: [{ type: 'statMul', stat: 'atk', mul: 1.15 }],
     ui: {
       tone: 'buff',
       text: {
@@ -79,13 +79,13 @@ export const SYNERGIES: readonly SynergyRule[] = [
     },
     effect: { type: 'grantTrait', trait: 'iron_fortress' },
     extraEffects: [
-      { type: 'statAdd', stat: 'def', add: 6 },
-      { type: 'statMul', stat: 'hp', mul: 1.2 },
+      { type: 'statAdd', stat: 'def', add: 8 },
+      { type: 'statMul', stat: 'hp', mul: 1.18 },
     ],
     ui: {
       tone: 'buff',
       text: {
-        zh: '彩蛋 · 移动铁桶堡垒：免疫击退，HP+20% DEF+6',
+        zh: '彩蛋 · 移动铁桶堡垒：免疫击退，HP+18% DEF+8',
         en: 'Combo · Iron Fortress: Knockback immune, +20% HP, +6 DEF',
       },
     },
@@ -116,7 +116,7 @@ export const SYNERGIES: readonly SynergyRule[] = [
       bodyFusionAll: ['body.puffer', 'body.hedgehog'],
     },
     effect: { type: 'grantTrait', trait: 'spiky_puffer' },
-    extraEffects: [{ type: 'statAdd', stat: 'hp', add: 12 }],
+    extraEffects: [{ type: 'statAdd', stat: 'hp', add: 25 }],
     ui: {
       tone: 'buff',
       text: {
@@ -132,7 +132,7 @@ export const SYNERGIES: readonly SynergyRule[] = [
       bodyFusionAll: ['body.turtle', 'body.hedgehog'],
     },
     effect: { type: 'grantTrait', trait: 'thorn_turtle' },
-    extraEffects: [{ type: 'statAdd', stat: 'def', add: 4 }],
+    extraEffects: [{ type: 'statAdd', stat: 'def', add: 6 }],
     ui: {
       tone: 'buff',
       text: {

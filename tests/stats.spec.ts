@@ -20,8 +20,8 @@ function notesOf(spec: Parameters<typeof makeCreature>[0]) {
 describe('deriveStats & 8 组精确特殊组合（P-030）', () => {
   it('空鸡有基础攻击与血量，方便第 1 关教学裸鸡直接操作', () => {
     const stats = statsOf({});
-    expect(stats.hp).toBe(30);
-    expect(stats.atk).toBe(4);
+    expect(stats.hp).toBe(100);
+    expect(stats.atk).toBe(10);
     expect(stats.flags.canJump).toBe(false);
     expect(stats.flags.canHitAir).toBe(false);
   });
