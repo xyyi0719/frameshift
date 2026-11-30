@@ -738,15 +738,15 @@ export class ArenaScene {
       if (phase === 'windup') {
         poseTarget = lerpPose(REST_POSE, kp.cocked, easeOut(k));
         Object.assign(bodyTarget, lerpBody({ yaw: 0, crouch: 0, lean: bodyTarget.lean }, kp.cockedBody, easeOut(k)));
-        lungeTarget = -0.1 * easeOut(k);
+        lungeTarget = -0.05 * easeOut(k);
       } else if (phase === 'active') {
         poseTarget = lerpPose(kp.cocked, kp.strike, easeOut(k));
         Object.assign(bodyTarget, lerpBody(kp.cockedBody, kp.strikeBody, easeOut(k)));
-        lungeTarget = 0.22 * easeOut(k) - 0.1 * (1 - k);
+        lungeTarget = 0.08 * easeOut(k) - 0.06 * (1 - k);
       } else {
         poseTarget = lerpPose(kp.strike, REST_POSE, smooth(k));
         Object.assign(bodyTarget, lerpBody(kp.strikeBody, { yaw: 0, crouch: 0, lean: bodyTarget.lean }, smooth(k)));
-        lungeTarget = 0.12 * (1 - smooth(k));
+        lungeTarget = 0.04 * (1 - smooth(k));
       }
     }
     // 逐帧过渡：翅膀快、身体稍慢 → 动作连贯不跳
@@ -765,7 +765,7 @@ export class ArenaScene {
       this.spin = Math.min(1, this.spin + dt / 0.34);
       const k = easeInOutCubic(this.spin);
       this.playerPivot.quaternion.setFromAxisAngle(UP_AXIS, k * Math.PI * 2);
-      hop = Math.sin(Math.PI * this.spin) * 0.35;
+      hop = Math.sin(Math.PI * this.spin) * 0.18;
       if (this.spin >= 1) {
         this.spin = -1;
         this.playerPivot.quaternion.copy(this.identityQ);

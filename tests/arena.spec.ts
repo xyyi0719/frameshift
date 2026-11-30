@@ -5,6 +5,7 @@ import {
   ARENA_TICK_RATE,
   ARENA_WAVES,
   AUTO_ATTACK_RANGE,
+  MELEE_RANGE,
   COMBO_STEPS,
   ENEMY_DEFS,
   WAVES,
@@ -97,6 +98,54 @@ describe('arena · 基础', () => {
     expect(e.hp).toBeLessThan(999);
     expect(s.feathers.length).toBe(0); // 打完就清
     expect(s.player.combo).toBe(-1); // 远程不占用近战连招
+  });
+
+  it('目标在范围内时，整套连招期间小鸡原地不动（不往前飘）', () => {
+    const s = createArena(1);
+    s.phaseTicks = 9999;
+    dummy(s, 1.2, 809);
+    const ev: ArenaEvent[] = [];
+    let maxD = 0;
+    for (let i = 0; i < 90; i += 1) {
+      const e = s.enemies.find((k) => k.id === 809)!;
+      e.x = 1.2; e.z = 0; e.kx = 0; e.kz = 0; e.state = 'hurt'; e.stateTicks = 9999;
+      stepArena(s, IDLE_INPUT, ev);
+      maxD = Math.max(maxD, Math.hypot(s.player.x, s.player.z));
+    }
+    expect(ev.filter((e) => e.type === 'combo').length).toBeGreaterThanOrEqual(4);
+    expect(maxD).toBeLessThan(0.05);
+  });
+
+  it('连招打到一半目标退开，小鸡会追上去补距离（而不是原地空挥）', () => {
+    const s = createArena(1);
+    s.phaseTicks = 9999;
+    dummy(s, 1.2, 810);
+    const e = s.enemies.find((k) => k.id === 810)!;
+    const pin = (x: number): void => { e.x = x; e.z = 0; e.kx = 0; e.kz = 0; e.state = 'hurt'; e.stateTicks = 9999; };
+    const ev: ArenaEvent[] = [];
+    pin(1.2);
+    stepArena(s, IDLE_INPUT, ev);
+    expect(s.player.combo).toBe(0); // 已起手
+    for (let i = 0; i < 40; i += 1) { pin(2.3); stepArena(s, IDLE_INPUT, ev); }
+    expect(s.player.x).toBeGreaterThan(0.3);
+    expect(s.player.x).toBeLessThan(1.4);
+  });
+
+  it('近战与羽毛弹之间没有死区：MELEE_RANGE 等于自动索敌范围', () => {
+    expect(MELEE_RANGE).toBe(AUTO_ATTACK_RANGE);
+  });
+
+  it('敌人在近战够不着的中距离（1.35~2m）也不会傻站：改射羽毛', () => {
+    const s = createArena(1);
+    s.phaseTicks = 9999;
+    dummy(s, 1.8, 811);
+    const ev: ArenaEvent[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      const e = s.enemies.find((k) => k.id === 811)!;
+      e.x = 1.8; e.kx = 0; e.kz = 0; e.state = 'hurt'; e.stateTicks = 9999;
+      stepArena(s, IDLE_INPUT, ev);
+    }
+    expect(ev.some((x) => x.type === 'feather')).toBe(true);
   });
 
   it('羽毛弹不会在贴身时发射（改用近战连招）', () => {

@@ -87,8 +87,8 @@ export interface FeatherSpec {
 }
 
 export const FEATHER: FeatherSpec = { count: 3, spread: 0.32, speed: 14, mult: 0.8, range: 9, interval: 26, windup: 5, recover: 7 };
-/** 敌人进入这个距离内就改用贴身连招，不再射羽毛。 */
-export const MELEE_RANGE = 2.0;
+/** 近战够不着（超过自动索敌范围 AUTO_ATTACK_RANGE）就射羽毛；两者之间不留死区。 */
+export const MELEE_RANGE = 1.35;
 /** 羽毛的命中半径（米，加到敌人半径上）。 */
 export const FEATHER_HIT_RADIUS = 0.22;
 
@@ -612,20 +612,20 @@ function updatePlayer(s: ArenaState, input: ArenaInput, events: ArenaEvent[]): v
         p.fx = d.x;
         p.fz = d.z;
         const dist = len(alive.x - p.x, alive.z - p.z) - alive.radius;
-        if (dist > step.range * 0.8) {
-          vx += d.x * 0.45;
-          vz += d.z * 0.45;
+        // 只有够不着时才小幅追击，够得着就原地打（不往前飘）
+        if (dist > step.range) {
+          vx += d.x * 0.35;
+          vz += d.z * 0.35;
         }
       }
       if (p.phaseTicks <= 0) {
-        // 突进 + 转入 active
+        // 突进：只补「够不着」的那一段距离，上限是该招的 lunge；在范围内不位移
         if (alive && targetable(alive)) {
           const d = norm(alive.x - p.x, alive.z - p.z);
-          p.x += d.x * step.lunge;
-          p.z += d.z * step.lunge;
-        } else {
-          p.x += p.fx * step.lunge * 0.5;
-          p.z += p.fz * step.lunge * 0.5;
+          const gap = len(alive.x - p.x, alive.z - p.z) - alive.radius - step.range * 0.75;
+          const push = Math.min(step.lunge, Math.max(0, gap));
+          p.x += d.x * push;
+          p.z += d.z * push;
         }
         p.phase = 'active';
         p.phaseTicks = step.active;
