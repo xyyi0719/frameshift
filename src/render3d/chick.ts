@@ -82,8 +82,15 @@ export class ChickModel {
   private worldY = 0;
   private worldZ = 0;
   private facing: 1 | -1 = 1;
+  /** 俯视战场用的全角度朝向（弧度，模型 +X 为 0）；为 null 时退回左右翻转。 */
+  private heading: number | null = null;
   private currentYaw = 0;
   private lunge = 0;
+  /** 平滑后的突进量（避免每帧硬跳）。 */
+  private lungeCur = 0;
+  /** 身体前倾（弧度，正值向前倾）。 */
+  private lean = 0;
+  private leanCur = 0;
   private moving = false;
   private downTarget = 0;
   private down = 0;
@@ -192,6 +199,12 @@ export class ChickModel {
     this.facing = dir;
   }
 
+  /** 设置全角度朝向：模型面朝 (dx, dz) 方向（俯视战场，X 向右、Z 向下）。 */
+  setHeading(dx: number, dz: number): void {
+    this.heading = Math.atan2(-dz, dx);
+    this.facing = Math.abs(dx) < 1e-6 ? this.facing : dx >= 0 ? 1 : -1;
+  }
+
   setLunge(dx: number): void {
     this.lunge = dx;
   }
@@ -202,6 +215,11 @@ export class ChickModel {
 
   setDown(down: boolean): void {
     this.downTarget = down ? 1 : 0;
+  }
+
+  /** 身体前倾 / 后仰（弧度，正值向前倾）。 */
+  setLean(v: number): void {
+    this.lean = v;
   }
 
   hit(now: number): void {
@@ -282,21 +300,25 @@ export class ChickModel {
     this.down += (this.downTarget - this.down) * Math.min(1, dt * 8);
 
     // 平滑转向
-    const targetYaw = this.facing === 1 ? 0 : Math.PI;
+    const targetYaw = this.heading ?? (this.facing === 1 ? 0 : Math.PI);
     let diff = targetYaw - this.currentYaw;
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
-    this.currentYaw += diff * Math.min(1, dt * 16);
+    this.currentYaw += diff * Math.min(1, dt * 11);
+    this.lungeCur += (this.lunge - this.lungeCur) * Math.min(1, dt * 16);
+    this.leanCur += (this.lean - this.leanCur) * Math.min(1, dt * 9);
 
+    const fx = Math.cos(this.currentYaw);
+    const fz = -Math.sin(this.currentYaw);
     this.root.position.set(
-      this.worldX + this.lunge + shake,
+      this.worldX + this.lungeCur * fx + shake,
       this.worldY,
-      this.worldZ + shake * 0.4,
+      this.worldZ + this.lungeCur * fz + shake * 0.4,
     );
     this.root.rotation.y = this.currentYaw;
     // 空中微微仰起增强 3D 跳跃立体感
     const airTilt = airborne ? 0.14 : 0;
-    this.root.rotation.z = -1.2 * this.down + airTilt;
+    this.root.rotation.z = -1.2 * this.down + airTilt - this.leanCur;
     this.rig.position.y = bob;
 
     this.batches.update(t, battle, this.moving, airborne);
@@ -314,7 +336,7 @@ export class ChickModel {
     }
 
     // 贴地阴影随 3D 跳跃高度缩小变淡，立体感一目了然（P-008）
-    this.shadow.position.set(this.worldX + this.lunge, 0.012, this.worldZ);
+    this.shadow.position.set(this.worldX + this.lungeCur * fx, 0.012, this.worldZ + this.lungeCur * fz);
     const shadowMat = this.shadow.material as THREE.MeshBasicMaterial;
     const hFactor = Math.max(0.28, 1 - this.worldY / 3.2);
     shadowMat.opacity = 0.42 * hFactor;

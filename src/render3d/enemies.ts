@@ -39,6 +39,8 @@ export class EnemyModel3D {
   private worldY = 0;
   private worldZ = 0;
   private facing: 1 | -1 = -1;
+  /** 俯视战场用的全角度朝向（弧度，模型 +X 为 0）；为 null 时退回左右翻转。 */
+  private heading: number | null = null;
   private currentYaw = Math.PI;
   private lunge = 0;
   private moving = false;
@@ -957,7 +959,14 @@ export class EnemyModel3D {
   }
 
   setFacing(dir: 1 | -1): void {
+    this.heading = null;
     this.facing = dir;
+  }
+
+  /** 设置全角度朝向：模型面朝 (dx, dz) 方向（俯视战场，X 向右、Z 向下）。 */
+  setHeading(dx: number, dz: number): void {
+    this.heading = Math.atan2(-dz, dx);
+    this.facing = Math.abs(dx) < 1e-6 ? this.facing : dx >= 0 ? 1 : -1;
   }
 
   setLunge(dx: number): void {
@@ -987,7 +996,7 @@ export class EnemyModel3D {
     const shake = age >= 0 && age < 0.4 ? 0.08 * Math.exp(-9 * age) * Math.sin(54 * age) : 0;
 
     this.down += (this.downTarget - this.down) * Math.min(1, dt * 8);
-    const targetYaw = this.facing === 1 ? 0 : Math.PI;
+    const targetYaw = this.heading ?? (this.facing === 1 ? 0 : Math.PI);
     let diff = targetYaw - this.currentYaw;
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
@@ -1082,7 +1091,9 @@ export class EnemyModel3D {
       this.body.scale.set(base * this.phaseScale * punch, base * this.phaseScale * breath * punch, base * this.phaseScale * punch);
     }
 
-    this.root.position.set(this.worldX + this.lunge + shake, this.worldY, this.worldZ);
+    const fx = Math.cos(this.currentYaw);
+    const fz = -Math.sin(this.currentYaw);
+    this.root.position.set(this.worldX + this.lunge * fx + shake, this.worldY, this.worldZ + this.lunge * fz);
     this.root.rotation.y = this.currentYaw;
     this.root.rotation.z = -1.3 * this.down;
 
@@ -1097,7 +1108,7 @@ export class EnemyModel3D {
       (this.phaseAura.material as THREE.MeshBasicMaterial).opacity = 0.5 + 0.25 * Math.sin(now * 4);
     }
 
-    this.shadow.position.set(this.worldX + this.lunge, 0.014, this.worldZ);
+    this.shadow.position.set(this.worldX + this.lunge * fx, 0.014, this.worldZ + this.lunge * fz);
     const hFactor = Math.max(0.28, 1 - this.worldY / 3.5);
     (this.shadow.material as THREE.MeshBasicMaterial).opacity = 0.42 * hFactor;
     this.shadow.scale.set(hFactor, 1, hFactor);

@@ -1,0 +1,486 @@
+/**
+ * 俯视战场界面层：输入（点地移动 + 键盘）、HUD、飘字、标题 / 结算遮罩
+ * ---------------------------------------------------------------
+ * 亡灵杀手式点触操作：点一下地图，小鸡走到那个点；按住拖动可持续改方向。
+ * 没有摇杆、没有跳跃、没有攻击键；攻击与连招由 core/arena 自动完成。
+ */
+
+import * as THREE from 'three';
+import {
+  ARENA_TICK_RATE,
+  ARENA_WAVES,
+  COMBO_STEPS,
+  IDLE_INPUT,
+  arenaCreature,
+  arenaSummary,
+  createArena,
+  stepArena,
+  type ArenaEvent,
+  type ArenaInput,
+  type ArenaState,
+} from '../core/arena';
+import type { ArenaScene } from '../render3d/arena-scene';
+import { el } from './dom';
+
+interface DmgNum {
+  node: HTMLElement;
+  x: number;
+  y: number;
+  z: number;
+  life: number;
+  maxLife: number;
+}
+
+const MAX_DMG_NUMS = 24;
+/** 点地移动的到达半径：小于它就清掉目标标记。 */
+const ARRIVE = 0.18;
+
+const THREE_VEC = new THREE.Vector3();
+
+export class ArenaScreen {
+  readonly el: HTMLElement;
+  state: ArenaState;
+  private readonly scene: ArenaScene;
+  private readonly hud: HTMLElement;
+  private readonly hpFill: HTMLElement;
+  private readonly hpText: HTMLElement;
+  private readonly waveText: HTMLElement;
+  private readonly leftText: HTMLElement;
+  private readonly killText: HTMLElement;
+  private readonly comboText: HTMLElement;
+  private readonly comboBar: HTMLElement;
+  private readonly dmgLayer: HTMLElement;
+  private readonly dmgNums: DmgNum[] = [];
+  private readonly overlay: HTMLElement;
+  private readonly hurtFlash: HTMLElement;
+  private target: { x: number; z: number } | null = null;
+  private pointerDown = false;
+
+  private readonly keys = new Set<string>();
+  private accumulator = 0;
+  private hitStop = 0;
+  /** 上一个模拟步的位置快照，用于渲染插值（消除 30Hz 模拟与帧率不一致造成的跳动）。 */
+  private prevPos = { px: 0, pz: 0, enemies: new Map<number, { x: number; z: number; y: number }>() };
+  private visualNow = 0;
+  private started = false;
+  private paused = false;
+  private comboHits = 0;
+  private comboExpire = 0;
+  private readonly proj = { x: 0, y: 0, visible: false };
+
+  constructor(root: HTMLElement, scene: ArenaScene) {
+    this.scene = scene;
+    this.state = createArena(Date.now() >>> 0);
+    scene.setPlayerCreature(arenaCreature());
+
+    this.el = el('div', 'arena-ui');
+    root.append(this.el);
+
+    // ---- HUD ----
+    this.hud = el('div', 'arena-hud');
+    const plate = el('div', 'hud-plate');
+    const hpRow = el('div', 'hp-row');
+    const hpBar = el('div', 'hp-bar');
+    this.hpFill = el('div', 'hp-fill');
+    hpBar.append(this.hpFill);
+    this.hpText = el('span', 'hp-text', '');
+    hpRow.append(hpBar, this.hpText);
+    this.comboBar = el('div', 'combo-bar');
+    for (let i = 0; i < COMBO_STEPS.length; i += 1) {
+      const c = el('span', 'combo-step', COMBO_STEPS[i].name);
+      this.comboBar.append(c);
+    }
+    plate.append(hpRow, this.comboBar);
+    this.hud.append(plate);
+
+    const wavePlate = el('div', 'hud-plate hud-right');
+    this.waveText = el('div', 'wave-text', '');
+    this.leftText = el('div', 'sub-text', '');
+    wavePlate.append(this.waveText, this.leftText);
+    this.hud.append(wavePlate);
+
+    this.killText = el('div', 'kill-counter', '击杀 0');
+    this.hud.append(this.killText);
+    this.comboText = el('div', 'combo-counter', '');
+    this.hud.append(this.comboText);
+    this.el.append(this.hud);
+
+    const hint = el('div', 'control-hint', '点击地图移动（按住拖动可转向）· WASD 也可 · P 暂停 · R 重开 · 攻击自动');
+    this.el.append(hint);
+
+    // ---- 飘字 ----
+    this.dmgLayer = el('div', 'dmg-layer');
+    for (let i = 0; i < MAX_DMG_NUMS; i += 1) {
+      const node = el('span', 'dmg-num');
+      node.style.display = 'none';
+      this.dmgLayer.append(node);
+      this.dmgNums.push({ node, x: 0, y: 0, z: 0, life: 0, maxLife: 1 });
+    }
+    this.el.append(this.dmgLayer);
+
+    // ---- 受击闪红 ----
+    this.hurtFlash = el('div', 'hurt-flash');
+    this.el.append(this.hurtFlash);
+
+    // ---- 遮罩（标题 / 暂停 / 结算共用）----
+    this.overlay = el('div', 'arena-overlay');
+    this.el.append(this.overlay);
+    this.showTitle();
+
+    this.bindInput();
+  }
+
+  /* ------------------------------ 遮罩 ------------------------------ */
+
+  private showTitle(): void {
+    this.overlay.replaceChildren();
+    const card = el('div', 'overlay-card');
+    card.append(
+      el('div', 'eyebrow', 'ARENA SLICE · 俯视割草战斗场景'),
+      el('h1', '', '拼装小鸡'),
+      el('p', 'lead', '你只管走位，小鸡自己会啄、会砍、会甩尾巴。清空三波小怪就赢。'),
+      el('p', 'controls', '点一下地图就走过去，按住拖动可以持续转向；也可以用 WASD / 方向键'),
+    );
+    const btn = el('button', 'btn primary big', '开始战斗');
+    btn.type = 'button';
+    btn.addEventListener('click', () => this.start());
+    card.append(btn);
+    this.overlay.append(card);
+    this.overlay.hidden = false;
+  }
+
+  private showEnd(result: 'won' | 'lost'): void {
+    const sum = arenaSummary(this.state);
+    this.overlay.replaceChildren();
+    const card = el('div', `overlay-card ${result}`);
+    const secs = (sum.ticks / ARENA_TICK_RATE).toFixed(1);
+    card.append(
+      el('div', 'eyebrow', result === 'won' ? 'VICTORY' : 'DEFEATED'),
+      el('h1', '', result === 'won' ? '战场清扫完毕' : '小鸡倒下了'),
+      el('p', 'lead', `用时 ${secs} 秒 · 击杀 ${sum.kills} · 剩余 HP ${sum.remainingHp} / ${sum.maxHp}`),
+    );
+    const row = el('div', 'overlay-actions');
+    const again = el('button', 'btn primary big', '再来一局');
+    again.type = 'button';
+    again.addEventListener('click', () => this.start());
+    row.append(again);
+    card.append(row);
+    this.overlay.append(card);
+    this.overlay.hidden = false;
+  }
+
+  private showPause(): void {
+    this.overlay.replaceChildren();
+    const card = el('div', 'overlay-card');
+    card.append(el('h1', '', '已暂停'), el('p', 'lead', '按 P 或点击继续'));
+    const btn = el('button', 'btn primary big', '继续');
+    btn.type = 'button';
+    btn.addEventListener('click', () => this.togglePause());
+    card.append(btn);
+    this.overlay.append(card);
+    this.overlay.hidden = false;
+  }
+
+  start(): void {
+    this.state = createArena(Date.now() >>> 0);
+    this.started = true;
+    this.paused = false;
+    this.hitStop = 0;
+    this.accumulator = 0;
+    this.comboHits = 0;
+    this.prevPos.px = 0;
+    this.prevPos.pz = 0;
+    this.prevPos.enemies.clear();
+    this.clearTarget();
+    this.overlay.hidden = true;
+    this.overlay.replaceChildren();
+    for (const d of this.dmgNums) {
+      d.life = 0;
+      d.node.style.display = 'none';
+    }
+  }
+
+  togglePause(): void {
+    if (!this.started) return;
+    if (this.state.phase === 'won' || this.state.phase === 'lost') return;
+    this.paused = !this.paused;
+    if (this.paused) this.showPause();
+    else {
+      this.overlay.hidden = true;
+      this.overlay.replaceChildren();
+    }
+  }
+
+  private get running(): boolean {
+    return this.started && !this.paused && this.state.phase !== 'won' && this.state.phase !== 'lost';
+  }
+
+  /* ------------------------------ 输入 ------------------------------ */
+
+  private bindInput(): void {
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onBlur);
+    this.scene.renderer.domElement.addEventListener('pointerdown', this.onPointerDown);
+    window.addEventListener('pointermove', this.onPointerMove);
+    window.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('pointercancel', this.onPointerUp);
+  }
+
+
+  private onKeyDown = (ev: KeyboardEvent): void => {
+    if (ev.code === 'KeyP' || ev.code === 'Escape') {
+      ev.preventDefault();
+      this.togglePause();
+      return;
+    }
+    if (ev.code === 'KeyR') {
+      ev.preventDefault();
+      if (this.started) this.start();
+      return;
+    }
+    if (ev.code === 'Enter' || ev.code === 'Space') {
+      if (!this.started || this.state.phase === 'won' || this.state.phase === 'lost') {
+        ev.preventDefault();
+        this.start();
+        return;
+      }
+    }
+    this.keys.add(ev.code);
+  };
+
+  private onKeyUp = (ev: KeyboardEvent): void => {
+    this.keys.delete(ev.code);
+  };
+
+  private onBlur = (): void => {
+    this.keys.clear();
+    this.pointerDown = false;
+  };
+
+  private groundAt(ev: PointerEvent): { x: number; z: number } | null {
+    const rect = this.scene.renderer.domElement.getBoundingClientRect();
+    const out = { x: 0, z: 0 };
+    if (!this.scene.screenToGround(ev.clientX - rect.left, ev.clientY - rect.top, out)) return null;
+    return out;
+  }
+
+  /** 点一下 / 按住：把目标点设到地图上对应位置。 */
+  private onPointerDown = (ev: PointerEvent): void => {
+    if (!this.running) return;
+    ev.preventDefault();
+    const pt = this.groundAt(ev);
+    if (!pt) return;
+    this.pointerDown = true;
+    this.setTarget(pt);
+    try {
+      this.scene.renderer.domElement.setPointerCapture(ev.pointerId);
+    } catch {
+      /* 某些环境不支持，忽略 */
+    }
+  };
+
+  private onPointerMove = (ev: PointerEvent): void => {
+    if (!this.pointerDown || !this.running) return;
+    const pt = this.groundAt(ev);
+    if (pt) this.setTarget(pt);
+  };
+
+  private onPointerUp = (): void => {
+    // 松手不清目标：点地即走到点（亡灵杀手式）；键盘输入会覆盖它
+    this.pointerDown = false;
+  };
+
+  private setTarget(pt: { x: number; z: number }): void {
+    this.target = pt;
+    this.scene.setMoveTarget(pt);
+  }
+
+  private clearTarget(): void {
+    this.target = null;
+    this.scene.setMoveTarget(null);
+  }
+
+  private readInput(): ArenaInput {
+    const k = this.keys;
+    let x = 0;
+    let z = 0;
+    if (k.has('KeyA') || k.has('ArrowLeft')) x -= 1;
+    if (k.has('KeyD') || k.has('ArrowRight')) x += 1;
+    if (k.has('KeyW') || k.has('ArrowUp')) z -= 1;
+    if (k.has('KeyS') || k.has('ArrowDown')) z += 1;
+    if (x !== 0 || z !== 0) {
+      // 键盘优先，并取消点地目标
+      this.clearTarget();
+      return { x, z, target: null };
+    }
+    const p = this.state.player;
+    if (this.target && Math.hypot(this.target.x - p.x, this.target.z - p.z) < ARRIVE) this.clearTarget();
+    return { x: 0, z: 0, target: this.target };
+  }
+
+  /* ------------------------------ 每帧 ------------------------------ */
+
+  update(dtReal: number, now: number): void {
+    // 顿帧期间冻结模拟与视觉时钟（P-073 的打击感梯度）
+    if (this.hitStop > 0) this.hitStop = Math.max(0, this.hitStop - dtReal);
+    const frozen = this.hitStop > 0;
+    const dt = frozen ? 0 : Math.min(0.05, dtReal);
+    this.visualNow += dt;
+
+    if (this.running && !frozen) {
+      this.accumulator += dt;
+      const stepDt = 1 / ARENA_TICK_RATE;
+      let guard = 0;
+      while (this.accumulator >= stepDt && guard < 4) {
+        guard += 1;
+        this.accumulator -= stepDt;
+        this.snapshotPrev();
+        const events: ArenaEvent[] = [];
+        stepArena(this.state, this.readInput(), events);
+        for (const ev of events) this.onEvent(ev, now);
+        if (this.hitStop > 0) break;
+      }
+      if (guard >= 4) this.accumulator = 0;
+    }
+
+    this.scene.sync(this.renderState(), dt, this.visualNow, Math.min(0.05, dtReal));
+    this.updateHud();
+    this.updateDmgNums(dt);
+  }
+
+  private snapshotPrev(): void {
+    const pp = this.prevPos;
+    pp.px = this.state.player.x;
+    pp.pz = this.state.player.z;
+    for (const e of this.state.enemies) {
+      const r = pp.enemies.get(e.id);
+      if (r) {
+        r.x = e.x;
+        r.z = e.z;
+        r.y = e.y;
+      } else {
+        pp.enemies.set(e.id, { x: e.x, z: e.z, y: e.y });
+      }
+    }
+  }
+
+  /** 当前模拟状态 + 与上一步之间的插值，仅供渲染。 */
+  private renderState(): ArenaState {
+    const st = this.state;
+    const alpha = Math.max(0, Math.min(1, this.accumulator / (1 / ARENA_TICK_RATE)));
+    const pp = this.prevPos;
+    const lerp = (a: number, b: number): number => a + (b - a) * alpha;
+    const player = { ...st.player, x: lerp(pp.px, st.player.x), z: lerp(pp.pz, st.player.z) };
+    const enemies = st.enemies.map((e) => {
+      const r = pp.enemies.get(e.id);
+      if (!r || e.state === 'dead') return e;
+      return { ...e, x: lerp(r.x, e.x), z: lerp(r.z, e.z), y: lerp(r.y, e.y) };
+    });
+    return { ...st, player, enemies };
+  }
+
+  private onEvent(ev: ArenaEvent, now: number): void {
+    const stop = this.scene.onEvent(ev);
+    switch (ev.type) {
+      case 'hit': {
+        this.spawnDmg(ev.x, ev.z, ev.heavy ? `${ev.damage}!` : String(ev.damage), ev.heavy ? 'heavy' : '');
+        this.comboHits += 1;
+        this.comboExpire = now + 1500;
+        break;
+      }
+      case 'hurt': {
+        this.spawnDmg(ev.x, ev.z, `-${ev.damage}`, 'player');
+        this.comboHits = 0;
+        this.hurtFlash.classList.remove('on');
+        void this.hurtFlash.offsetWidth;
+        this.hurtFlash.classList.add('on');
+        break;
+      }
+      case 'end': {
+        this.showEnd(ev.result);
+        break;
+      }
+      default:
+        break;
+    }
+    if (stop > 0) this.hitStop = Math.max(this.hitStop, stop);
+  }
+
+  private spawnDmg(x: number, z: number, text: string, cls: string): void {
+    const slot = this.dmgNums.find((d) => d.life <= 0) ?? this.dmgNums[0];
+    slot.x = x + (Math.random() - 0.5) * 0.5;
+    slot.y = 1.1;
+    slot.z = z + (Math.random() - 0.5) * 0.3;
+    slot.life = cls === 'player' ? 0.9 : 0.7;
+    slot.maxLife = slot.life;
+    slot.node.textContent = text;
+    slot.node.className = `dmg-num ${cls}`;
+    slot.node.style.display = 'block';
+  }
+
+  private updateDmgNums(dt: number): void {
+    const v = THREE_VEC;
+    for (const d of this.dmgNums) {
+      if (d.life <= 0) continue;
+      d.life -= dt;
+      if (d.life <= 0) {
+        d.node.style.display = 'none';
+        continue;
+      }
+      d.y += dt * 1.6;
+      v.set(d.x, d.y, d.z);
+      this.scene.project(v, this.proj);
+      if (!this.proj.visible) {
+        d.node.style.display = 'none';
+        continue;
+      }
+      const k = d.life / d.maxLife;
+      d.node.style.transform = `translate(-50%, -50%) translate(${this.proj.x}px, ${this.proj.y}px) scale(${0.7 + 0.5 * Math.min(1, (1 - k) * 4)})`;
+      d.node.style.opacity = String(Math.min(1, k * 2.5));
+    }
+  }
+
+  private updateHud(): void {
+    const p = this.state.player;
+    const ratio = Math.max(0, p.hp / p.maxHp);
+    this.hpFill.style.width = `${ratio * 100}%`;
+    this.hpFill.classList.toggle('low', ratio < 0.3);
+    this.hpText.textContent = `${Math.ceil(p.hp)} / ${p.maxHp}`;
+    this.killText.textContent = `击杀 ${this.state.kills}`;
+    const w = this.state.wave;
+    if (w === 0) {
+      this.waveText.textContent = '准备';
+      this.leftText.textContent = '';
+    } else {
+      this.waveText.textContent = `第 ${w} / ${ARENA_WAVES} 波`;
+      const alive = this.state.enemies.filter((e) => e.state !== 'dead').length + this.state.pending.length;
+      if (this.state.phase === 'intermission') this.leftText.textContent = `清空了！第 ${w + 1} 波即将到来`;
+      else this.leftText.textContent = `剩余 ${alive}`;
+    }
+    const steps = this.comboBar.children;
+    for (let i = 0; i < steps.length; i += 1) steps[i].classList.toggle('on', p.combo === i);
+    if (this.comboHits >= 2) {
+      this.comboText.textContent = `${this.comboHits} 连击`;
+      this.comboText.classList.add('show');
+    } else {
+      this.comboText.classList.remove('show');
+    }
+  }
+
+  /** 供主循环调用：连击超时清零。 */
+  tickClock(now: number): void {
+    if (this.comboHits > 0 && now > this.comboExpire) this.comboHits = 0;
+  }
+
+  dispose(): void {
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onBlur);
+    window.removeEventListener('pointermove', this.onPointerMove);
+    window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('pointercancel', this.onPointerUp);
+    this.el.remove();
+  }
+}
+
