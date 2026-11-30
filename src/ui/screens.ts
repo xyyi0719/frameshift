@@ -145,6 +145,7 @@ export interface LevelSelectCallbacks {
   onContinueExpedition: () => void;
   onPracticeLevel: (level: LevelDirectoryItem) => void;
   onAbandonExpedition: () => void;
+  onReplayTutorial: () => void;
 }
 
 export class LevelSelectScreen {
@@ -172,7 +173,10 @@ export class LevelSelectScreen {
     const storeBtn = el('button', 'btn ghost', '源质商店');
     storeBtn.type = 'button';
     storeBtn.addEventListener('click', () => cb.onOpenStore());
-    navLeft.append(backAsm, backHome, codexBtn, storeBtn);
+    const replay = el('button', 'btn ghost', '重看 1-1 教学');
+    replay.type = 'button';
+    replay.addEventListener('click', () => cb.onReplayTutorial());
+    navLeft.append(backAsm, backHome, codexBtn, storeBtn, replay);
 
     const titleBox = el('div', 'level-select-title-box');
     titleBox.append(

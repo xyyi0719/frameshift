@@ -68,6 +68,7 @@ interface ActiveEnemy {
   airborne: boolean;
   invincible: boolean;
   stunTicks: number;
+  autoAttackTimer: number;
   wave: 0 | 1 | 2;
 }
 
@@ -86,6 +87,7 @@ interface PlayerState {
   dashTime: number;
   poisonTime: number;
   poisonTick: number;
+  poisonStacks: number;
   slowTime: number;
   regenTick: number;
   teslaTick: number;
@@ -115,6 +117,16 @@ interface ActiveHazard {
   remaining: number;
 }
 
+interface PendingHit {
+  at: number;
+  damage: number;
+  tag: MoveHitTag;
+  radius?: number;
+  x: number;
+  source: ActiveEnemy;
+  moveName: string;
+}
+
 interface BeamFx3D {
   mesh: THREE.Mesh;
   life: number;
@@ -140,6 +152,7 @@ export interface StageBattleCallbacks {
   onStageFail: (elapsedSec: number, bankedSource: number) => void;
   onCodexEncounter: (enemyId: string) => { name: { zh: string }; fact: string } | null;
   onCodexDefeat: (enemyId: string) => void;
+  onTutorialComplete: () => void;
   onGoAssembly: () => void;
   onGoLevelSelect: () => void;
   onRetry: () => void;
@@ -251,6 +264,10 @@ export class StageBattleArena {
   private readonly poisonBadge: HTMLElement;
   private poisonContact = false;
   private poisonTickTimer = 0;
+  private pendingHits: PendingHit[] = []
+  private bossPoisonStacks = 0;
+  private bossPoisonRemaining = 0;
+  private bossPoisonDps = 0;
   private readonly waveLooted = [false, false, false];
   private readonly waveOf = new Map<string, 0 | 1 | 2>();
   private finished = false;
@@ -553,6 +570,10 @@ export class StageBattleArena {
     this.poisonBadge.hidden = true;
     this.poisonContact = false;
     this.poisonTickTimer = 0;
+    this.pendingHits = [];
+    this.bossPoisonStacks = 0;
+    this.bossPoisonRemaining = 0;
+    this.bossPoisonDps = 0;
     this.speed = 1;
     this.controlMode = DEFAULT_CONTROL_MODE;
     this.manualInput = { left: false, right: false, jump: false };
@@ -604,6 +625,7 @@ export class StageBattleArena {
       dashTime: 0,
       poisonTime: 0,
       poisonTick: 0,
+      poisonStacks: 0,
       slowTime: 0,
       regenTick: 0,
       teslaTick: 1.5,
@@ -665,6 +687,7 @@ export class StageBattleArena {
         airborne: false,
         invincible: false,
         stunTicks: 0,
+        autoAttackTimer: 1.2,
       };
     });
 
@@ -688,6 +711,7 @@ export class StageBattleArena {
     } else if (stage.number === 1) {
       this.finishTutorial();
     } else {
+      this.tutorialStep = 'done';
       this.spotlightMask.hidden = true;
       this.focusCard.hidden = true;
     }
@@ -750,6 +774,7 @@ export class StageBattleArena {
 
   private finishTutorial(): void {
     this.setTutorialStep('done');
+    this.cb.onTutorialComplete();
   }
 
   private showCodexBadge(name: string): void {
@@ -875,6 +900,33 @@ export class StageBattleArena {
       armed,
       remaining: Math.max(0.1, durationTicks / 30),
     });
+  }
+
+  private updatePendingHits(): void {
+    if (this.pendingHits.length === 0) return;
+    const keep: PendingHit[] = [];
+    for (const hit of this.pendingHits) {
+      if (this.elapsed + 1e-6 < hit.at) { keep.push(hit); continue; }
+      if (hit.radius !== undefined && Math.abs(this.p.x - hit.x) > hit.radius) continue;
+      this.lastHitBy = hit.source.def.name;
+      this.lastMoveName = hit.moveName;
+      this.damagePlayer(hit.damage, hit.source, { canHitAir: hit.tag !== 'GROUND', melee: false });
+      this.spawnBeam(hit.x, 0.08, hit.x, 0.08, 0xff7a3a, 0.12);
+      this.scene.shake(performance.now(), 0.04);
+    }
+    this.pendingHits = keep;
+  }
+
+  private updateBossPoison(dt: number): void {
+    if (this.bossPoisonRemaining <= 0) return;
+    this.bossPoisonRemaining = Math.max(0, this.bossPoisonRemaining - dt);
+    this.p.hp = Math.max(0, this.p.hp - this.bossPoisonDps * this.bossPoisonStacks * dt);
+    this.poisonBadge.hidden = false;
+    this.poisonBadge.textContent = `中毒 x${this.bossPoisonStacks} -${Math.ceil(this.bossPoisonDps * this.bossPoisonStacks)}/s`;
+    if (this.bossPoisonRemaining <= 0) {
+      this.bossPoisonStacks = 0;
+      this.bossPoisonDps = 0;
+    }
   }
 
   private updateHazards(dt: number): void {
@@ -1555,6 +1607,8 @@ export class StageBattleArena {
 
     // ---- 4. 沿途小怪 & 关底 BOSS AI ----
     this.updateEnemies(dt);
+    this.updatePendingHits();
+    this.updateBossPoison(dt);
     this.updateProjectiles(dt);
 
     this.bossFx.update(this.elapsed * 1000);
@@ -1570,6 +1624,7 @@ export class StageBattleArena {
         ? (this.p.x + focusBoss.x) / 2 - 1.8
         : this.p.x;
     this.scene.setFollowX(focusX);
+    this.scene.setFinishLocked(Boolean(boss?.alive));
 
     this.updatePlayerBar();
     this.updateTargetBar();
@@ -1597,6 +1652,7 @@ export class StageBattleArena {
       if (this.entryMode === 'expedition' && this.stage.number === 1 && this.tutorialStep !== 'done' && !this.tutorialDoneOnce) {
         this.p.hp = this.p.maxHp;
         this.p.vy = 0;
+        this.tutorialStepAt = this.elapsed;
         this.spawnCallout(this.playerModel, '蛋壳 0 号急救！满血重练', 'combo');
         this.updatePlayerBar();
         return;
@@ -1631,7 +1687,19 @@ export class StageBattleArena {
       const dir: 1 | -1 = dx >= 0 ? 1 : -1;
       en.facing = dir;
 
-      if (en.def.isBoss) this.updateBossMove(en);
+      if (en.def.isBoss) {
+        this.updateBossMove(en);
+        const auto = this.stage.bossPassive?.autoAttack;
+        if (auto && en.alive) {
+          en.autoAttackTimer -= dt;
+          if (en.autoAttackTimer <= 0) {
+            en.autoAttackTimer = Math.max(0.2, auto.intervalTicks / 30);
+            const damage = Math.max(1, Math.round(auto.damageMul * en.def.atk));
+            this.spawnBeam(en.x, en.y + 1.2, this.p.x, this.p.y + 1.0, 0x8dffef, 0.24);
+            this.damagePlayer(damage, en, { canHitAir: auto.hitTag !== 'GROUND', melee: false });
+          }
+        }
+      }
 
       const baseSpd = 1.2 + (en.def.spd / 100) * 1.5;
       const spd = baseSpd * (en.slowTime > 0 ? 0.55 : 1);
@@ -1789,6 +1857,32 @@ export class StageBattleArena {
             true,
           );
         }
+        const baseDamage = Math.max(1, Math.round(move.damageMul * en.def.atk));
+        if (move.multiHit && move.multiHit.count > 1) {
+          for (let i = 1; i < move.multiHit.count; i += 1) {
+            this.pendingHits.push({
+              at: this.elapsed + (move.multiHit.intervalTicks / 30) * i,
+              damage: baseDamage,
+              tag: move.hitTag,
+              radius: move.radius,
+              x: this.p.x,
+              source: en,
+              moveName: move.name.zh,
+            });
+          }
+        }
+        if (move.secondaryHit) {
+          const second = move.secondaryHit;
+          this.pendingHits.push({
+            at: this.elapsed + Math.max(0.25, move.activeTicks / 30 + 0.15),
+            damage: Math.max(1, Math.round(second.damageMul * en.def.atk)),
+            tag: second.hitTag,
+            radius: second.radius,
+            x: this.p.x,
+            source: en,
+            moveName: `${move.name.zh} · 二次震波`,
+          });
+        }
       } else {
         this.spawnCallout(this.playerModel, '躲开了！', 'accent');
       }
@@ -1834,6 +1928,9 @@ export class StageBattleArena {
     } else if (move.tell === 'self') {
       this.bossFx.showSelf(en.x, en.y + 0.85, 0, duration, now);
     }
+    if (move.id === 'overlord.rocket') {
+      this.spawnBeam(en.x, 0.08, this.p.x, 0.08, 0xff3b30, duration);
+    }
   }
 
   private positionBossTell(en: ActiveEnemy): void {
@@ -1856,6 +1953,12 @@ export class StageBattleArena {
     const guarded = this.p.guardTime > 0;
     this.damagePlayer(damage, en, { canHitAir: tag !== 'GROUND', melee: false });
     this.lastMoveName = move.name.zh;
+    const poison = this.stage.bossPassive?.poisonOnHit;
+    if (poison) {
+      this.bossPoisonStacks = Math.min(poison.maxStacks, this.bossPoisonStacks + 1);
+      this.bossPoisonRemaining = poison.ticks / 30;
+      this.bossPoisonDps = Math.max(1, Math.round(this.p.maxHp * poison.dpsRatio));
+    }
     if (guarded) {
       this.spawnCallout(this.playerModel, '盾牌减伤！', 'accent');
       this.scene.shake(performance.now(), 0.03);

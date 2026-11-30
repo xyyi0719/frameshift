@@ -164,6 +164,7 @@ export class App {
   private practiceVariant = 0;
   private activeCreature: Creature = this.creature;
   private lootRerollIndex = 0;
+  private forceTutorial = false;
   private lootIndices: Record<string, number> = (() => { try { return JSON.parse(localStorage.getItem('build-a-chick.loot-index.v1') || '{}') as Record<string, number>; } catch { return {}; } })();
   private readonly codexScreen: CodexScreen;
   private readonly storeScreen: StoreScreen;
@@ -329,6 +330,7 @@ export class App {
         if (item.unlocked) this.startPractice(item.number);
       },
       onAbandonExpedition: () => this.abandonExpedition(),
+      onReplayTutorial: () => this.replayTutorial(),
     });
 
     // ---------- 5. 页面 4：全屏 2.5D/3D 推图关卡 ----------
@@ -338,6 +340,7 @@ export class App {
       onStageFail: () => this.handleStageFail(),
       onCodexEncounter: (enemyId) => this.recordCodexEncounter(enemyId),
       onCodexDefeat: (enemyId) => this.recordCodexDefeat(enemyId),
+      onTutorialComplete: () => this.markTutorialComplete(),
       onGoAssembly: () => this.leaveStage('assembly'),
       onGoLevelSelect: () => this.leaveStage('select'),
       onRetry: () => this.retryCurrentStage(),
@@ -431,6 +434,21 @@ export class App {
     this.enterStage(run.stageNumber, true, false);
   }
 
+  private replayTutorial(): void {
+    this.forceTutorial = true;
+    this.entryMode = 'practice';
+    this.practiceVariant = 0;
+    this.practiceCreature = practiceBuildFor(1, 0);
+    this.practiceRunSeed = practiceSeed();
+    this.enterStage(1, true, false);
+  }
+
+  private markTutorialComplete(): void {
+    if (this.meta.tutorialCompleted) return;
+    this.meta = { ...this.meta, tutorialCompleted: true };
+    writeMetaSave(this.meta);
+  }
+
   private startPractice(stageNumber: number): void {
     if (this.sandboxMode) {
       this.showToast('全件试装状态不能进关，请先回肉鸽背包', 'bad');
@@ -515,9 +533,11 @@ export class App {
       : undefined;
     this.transition.run(() => {
       this.applyScreenImmediate('level');
-      this.battle.start(stage, this.stats, stageNumber === 1, { mechPartCount, maxPartLevel });
+      const showTutorial = stageNumber === 1 && (this.forceTutorial || !this.meta.tutorialCompleted);
+      this.battle.start(stage, this.stats, showTutorial, { mechPartCount, maxPartLevel });
       this.battle.setSourceValue(this.source);
       this.battle.setEntryMode(this.entryMode);
+      this.forceTutorial = false;
     }, banner);
   }
 
