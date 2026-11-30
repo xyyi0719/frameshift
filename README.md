@@ -1,54 +1,44 @@
 # 拼装小鸡 · Build-a-Chick
 
-> 一只什么都没有的小鸡，靠你给它装上的零件去打架。
+> 夜色荒地上，一只小鸡被亡灵兵围住，自己会横斩、回斩、旋风斩。**点一下地图，它就走过去打。**
 
-**M0 网页预览**：装配 + 一场自动战斗 + 性能面板。
-在线试玩：https://8-138-133-118.sslip.io:8444/chick/
+当前仓库是一个**垂直切片**：一个《亡灵杀手：夏侯惇》式的斜 45° 俯视割草战斗场景。
 
 ## 运行 / Run
 
 ```bash
 npm install
-npm run dev        # http://localhost:5173
+npm run dev        # http://localhost:5174
 npm run build      # 类型检查 + 构建到 dist/
 npm test           # 核心逻辑单测
 npm run typecheck  # 只做类型检查
 ```
 
-## 当前能做什么（M0）
+## 操作
 
-- **装配**：左侧 24 个零件按 6 个槽位分组，点击装入；也可把卡片拖到鸡身周围的槽位环上。
-  一个槽位可以装任意多个（试试 10 条腿、5 对翅膀）。
-- **战斗**：点「开打」自动对战铁皮小兵，30Hz 确定性模拟，结果可回放。
-- **性能面板**：FPS / draw calls / 三角面 / 零件数，外带 `+10 条腿`、`+5 对翅膀` 压力按钮。
+| 操作 | 键位 |
+|---|---|
+| 移动 | **点击 / 触摸地图**走到该点，按住拖动可持续转向；也可 `W A S D` / 方向键 |
+| 暂停 / 继续 | `P` 或 `Esc` |
+| 重开 | `R` |
+| 性能面板 | `F3` |
+
+攻击与三段连招（横斩 → 回斩 → 旋风斩，第三刀把亡灵兵挑飞）全自动：身边有敌人就起手。清空三波亡灵兵（5 → 6 → 8 只）即胜利，HP 归零失败。
 
 ## 目录
 
 ```
-src/core/     纯逻辑：挂点求解 layoutParts、属性推导、战斗模拟 simulate
-src/data/     24 个零件配置表
-src/render3d/ Three.js 场景、程序化几何、材质、装配动画
-src/ui/       侧栏、槽位环、HUD、性能面板、战斗界面
-tests/        核心逻辑单测
-docs/         设计文档、接口定义、3D 规格
+src/core/arena.ts          战场核心模拟（30Hz 确定性，可单测可回放）
+src/core/creature|layout|stats|synergies.ts   零件装配逻辑（供模型渲染预设配装）
+src/data/parts.ts          36 件零件表
+src/render3d/arena-scene.ts   俯视相机、夜色战场、模型同步、打击特效
+src/render3d/undead.ts        亡灵兵（骷髅武士）模型
+src/render3d/chick|geometry|materials|parts.ts   小鸡与零件的程序化模型
+src/ui/arena-screen.ts     输入、HUD、飘字、遮罩
+src/ui/app.ts              主循环
+tests/arena.spec.ts        核心单测
 ```
 
-## 协作与玩法研究
+## 历史
 
-接手先读 [Agent.md](Agent.md)：当前进度、已确认约定、待办、验证和 GitHub 同步状态。
-
-[玩法设计工作区](docs/design-workbench/README.md) 收录公开策划资料、相近游戏研究、设计工作规范、模板及待确认问题。当前先研究玩法和循环，UI 暂不处理；玩法判断先查证或尝试，再成批提交用户确认，未确认的建议不直接实施。
-
-## 文档
-
-- [docs/DESIGN.md](docs/DESIGN.md)：玩法、装配、战斗、PvP、平台与架构
-- [docs/INTERFACES.md](docs/INTERFACES.md)：配置表、运行时类型、战斗协议、平台适配层
-- [docs/RIG3D.md](docs/RIG3D.md)：3D 造型、材质、动画与性能预算
-
-## 修订记录
-
-README 文档版本：V1.1（与游戏业务版本分开）。
-
-| 版本 | 实际修订日期 | 变更内容 |
-|---|---|---|
-| V1.1 | 2026-11-24 | 新增根目录协作入口、玩法设计工作区和用户判断确认要求，保留既有运行说明。 |
+横版推图、远征、排位、图鉴、经济、装配车间等旧流程已于 2026-11-30 整体移除，快照在分支 `backup/pre-arena-20261130`，策划文档仍在 `docs/`。接手先读 [Agent.md](Agent.md)。
