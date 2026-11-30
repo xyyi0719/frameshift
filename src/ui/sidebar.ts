@@ -3,7 +3,7 @@
  */
 
 import type { Creature, PartDef, SlotId } from '../core';
-import { MAX_BODY_FUSION, PARTS_BY_SLOT, SLOT_IDS } from '../core';
+import { MAX_BODY_FUSION, PARTS_BY_SLOT, SLOT_IDS, PART_LV3_EFFECTS } from '../core';
 import { el, slotIcon } from './dom';
 import { t } from './strings';
 
@@ -23,6 +23,7 @@ interface Row {
   readonly badge: HTMLSpanElement;
   readonly minus: HTMLButtonElement;
   readonly group: HTMLElement;
+  readonly lv3: HTMLElement;
 }
 
 function hexCss(n: number): string {
@@ -119,7 +120,9 @@ export class Sidebar {
     const themeTag = el('span', `part-theme ${def.theme}`, def.theme === 'mech' ? '机械' : '动物');
     nameRow.append(name, themeTag);
     const meta = el('div', 'part-meta', def.role);
-    main.append(nameRow, meta);
+    const lv3 = el('div', 'part-lv3', '');
+    lv3.hidden = true;
+    main.append(nameRow, meta, lv3);
 
     const side = el('div', 'part-side');
     const badge = el('span', 'part-count', '—');
@@ -160,7 +163,7 @@ export class Sidebar {
     });
 
     group.append(root);
-    return { def, root, badge, minus, group };
+    return { def, root, badge, minus, group, lv3 };
   }
 
   setState(creature: Creature, ownedIds: ReadonlySet<string>, sandboxMode: boolean): void {
@@ -187,6 +190,9 @@ export class Sidebar {
       row.root.classList.toggle('installed', lv > 0);
       row.root.classList.toggle('lv2', lv === 2);
       row.root.classList.toggle('lv3', lv >= 3);
+      const lv3Text = PART_LV3_EFFECTS[row.def.id];
+      row.lv3.hidden = !(lv >= 3 && lv3Text);
+      row.lv3.textContent = lv >= 3 && lv3Text ? `Lv.3：${lv3Text}` : '';
 
       if (!unlocked) {
         row.badge.textContent = '🔒';

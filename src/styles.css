@@ -2407,3 +2407,23 @@ body.is-dragging * { cursor: grabbing !important; }
   .expedition-bar { padding: 6px; gap: 5px; }
   .expedition-status { width: 100%; }
 }
+
+.part-lv3 {
+  margin-top: 4px;
+  padding: 3px 5px;
+  border-left: 2px solid rgba(255, 209, 94, 0.7);
+  background: rgba(255, 196, 61, 0.07);
+  color: #ffe39a;
+  font-size: 8px;
+  line-height: 1.35;
+}
+.reward-lv3 {
+  margin-top: 6px;
+  padding: 5px 7px;
+  border: 1px solid rgba(255, 209, 94, 0.4);
+  border-radius: 4px;
+  background: rgba(255, 196, 61, 0.09);
+  color: #ffe7a0;
+  font-size: 9px;
+  line-height: 1.4;
+}

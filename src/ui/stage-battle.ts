@@ -12,6 +12,7 @@ import * as THREE from 'three';
 import {
   autoPilot,
   rateStars,
+  pveHit,
   stepBossMove,
   type BossMoveDef,
   type BossMoveState,
@@ -1269,35 +1270,63 @@ export class StageBattleArena {
       return;
     }
     const st = this.playerStats;
-    const pierce = opts.forcePierce || st.traits.includes('armor_pierce');
     const exposed =
       en.def.isBoss &&
       en.moveDef?.selfDefZeroInRecovery === true &&
       en.moveState.phase === 'recovery';
-    const effDef = exposed ? 0 : pierce ? en.def.def * 0.45 : en.def.def;
-    let dmg = rawDmg / (1 + effDef * 0.1);
-    const critChance = st.traits.includes('guaranteed_lock')
-      ? 0.45
-      : st.traits.includes('crit_boost')
-        ? 0.3
-        : 0.14;
-    const crit = this.rng.next() < critChance;
-    if (crit) dmg *= 1.5;
+    const outcome = pveHit(
+      'player',
+      {
+        attacker: {
+          stats: { atk: rawDmg },
+          multiplier: 1,
+          canHitAir: opts.canHitAir,
+          armorPierce: Boolean(opts.forcePierce),
+          guaranteedLock: st.traits.includes('guaranteed_lock'),
+          critBoost: st.traits.includes('crit_boost'),
+          radarLock: st.traits.includes('radar_lock'),
+          trueDamage: st.traits.includes('true_damage'),
+          effects: {
+            poison: st.traits.includes('poison'),
+            slow: st.traits.includes('slow_on_hit'),
+            knockback: st.traits.includes('knockback'),
+          },
+        },
+        target: {
+          stats: { def: exposed ? 0 : en.def.def, hp: en.hp },
+          maxHp: en.maxHp,
+          y: en.y,
+          shielding: false,
+        },
+      },
+      () => this.rng.next(),
+    );
 
-    const finalDmg = Math.max(2, Math.round(dmg));
-    en.hp = Math.max(0, en.hp - finalDmg);
+    if (outcome.miss) {
+      this.spawnCallout(en.model, outcome.miss === 'air' ? '空中闪避！' : '闪避！', 'accent');
+      return;
+    }
+
+    en.hp = outcome.hpAfter;
     if (en.def.isBoss && (this.p.y > 0.45 || en.y > 0.45)) this.airHits += 1;
     en.model.hit(performance.now() / 1000);
-    this.scene.shake(performance.now(), crit ? 0.08 : 0.04);
-
-    this.spawnCallout(en.model, crit ? `暴击 -${finalDmg}!` : `-${finalDmg}`, crit ? 'combo' : 'hit');
+    this.scene.shake(performance.now(), outcome.crit ? 0.08 : 0.04);
+    this.spawnCallout(
+      en.model,
+      outcome.crit ? `暴击 -${outcome.hpDamage}!` : `-${outcome.hpDamage}`,
+      outcome.crit ? 'combo' : 'hit',
+    );
 
     const kb = opts.knockback ?? (st.traits.includes('knockback') ? 1.2 : 0.4);
     const dir = en.x >= this.p.x ? 1 : -1;
     en.x = Math.min(this.arenaMaxX, Math.max(ARENA_MIN_X, en.x + dir * (en.def.isBoss ? kb * 0.45 : kb)));
 
-    if (st.traits.includes('poison')) en.poisonTime = 4.0;
-    if (st.traits.includes('slow_on_hit')) en.slowTime = 2.6;
+    if (outcome.effects.poison) en.poisonTime = 4.0;
+    if (outcome.effects.slow) en.slowTime = 2.6;
+    if (outcome.reflect > 0) {
+      this.p.hp = Math.max(0, this.p.hp - outcome.reflect);
+      this.spawnCallout(this.playerModel, `反伤 -${outcome.reflect}`, 'bad');
+    }
 
     if (en.def.isBoss && en.phase === 1 && en.hp > 0 && en.hp <= en.maxHp * 0.5) {
       en.phase = 2;
@@ -1306,72 +1335,77 @@ export class StageBattleArena {
       this.spawnCallout(en.model, '二阶段！', 'combo');
     }
 
-    // 菜园小刺猬近战反刺科普体验
-    if (opts.melee && en.def.kind === 'hedgehog_mob') {
-      const thorn = Math.max(1, Math.round(finalDmg * 0.18));
-      this.p.hp = Math.max(1, this.p.hp - thorn);
-      this.spawnCallout(this.playerModel, `被刺扎 -${thorn}`, 'bad');
-    }
-
-    if (en.hp <= 0) {
-      this.onEnemyDefeated(en);
-    }
+    if (en.hp <= 0) this.onEnemyDefeated(en);
   }
 
-  private damagePlayer(rawDmg: number, fromEnemy: ActiveEnemy, opts: { canHitAir: boolean; melee: boolean }): void {
+  private damagePlayer(
+    rawDmg: number,
+    fromEnemy: ActiveEnemy,
+    opts: { canHitAir: boolean; melee: boolean; armorPierce?: boolean; trueDamage?: boolean },
+  ): void {
     const st = this.playerStats;
-    if (this.p.y > 0.72 && !opts.canHitAir) {
+    this.lastHitBy = fromEnemy.def.name;
+    this.lastMoveName = '';
+    const reflectTrait = st.traits.includes('thorn_turtle') || st.traits.includes('spiky_puffer')
+      ? 0.5
+      : st.traits.includes('thorns')
+        ? 0.28
+        : 0;
+    const outcome = pveHit(
+      'enemy',
+      {
+        attacker: {
+          stats: { atk: rawDmg },
+          multiplier: 1,
+          canHitAir: opts.canHitAir,
+          armorPierce: opts.armorPierce,
+          trueDamage: opts.trueDamage,
+        },
+        target: {
+          stats: { def: st.def, hp: this.p.hp },
+          maxHp: this.p.maxHp,
+          y: this.p.y,
+          shielding: this.p.guardTime > 0,
+          dodge: st.traits.includes('dodge') ? 0.24 : 0,
+          shield: this.shieldHp,
+          reflectRatio: reflectTrait,
+          steady: st.traits.includes('steady'),
+          ironFortress: st.traits.includes('iron_fortress') || st.tags.includes('iron_fortress'),
+          reviveAvailable: st.traits.includes('revive_tail') && !this.p.reviveUsed,
+        },
+      },
+      () => this.rng.next(),
+    );
+
+    if (outcome.miss === 'air') {
       this.spawnCallout(this.playerModel, '跳起躲过！', 'accent');
       return;
     }
-    if (st.traits.includes('dodge') && this.rng.next() < 0.24) {
+    if (outcome.miss === 'dodge') {
       this.spawnCallout(this.playerModel, '灵巧闪避！', 'accent');
       return;
     }
-
-    let dmg = rawDmg / (1 + st.def * 0.1);
-    if (this.p.guardTime > 0) {
-      dmg *= 0.3;
-      this.spawnCallout(this.playerModel, '铁盾格挡！', 'accent');
-    }
-    this.lastHitBy = fromEnemy.def.name;
-    this.lastMoveName = '';
-    const finalDmg = Math.max(1, Math.round(dmg));
-    let remaining = finalDmg;
-    if (this.shieldHp > 0) {
-      const absorbed = Math.min(this.shieldHp, remaining);
-      this.shieldHp = Math.max(0, this.shieldHp - absorbed);
-      remaining -= absorbed;
-      this.spawnCallout(this.playerModel, `护盾 -${absorbed}`, 'accent');
-    }
-    if (remaining > 0) {
-      this.p.hp = Math.max(0, this.p.hp - remaining);
-      this.spawnCallout(this.playerModel, `-${remaining}`, 'bad');
+    if (outcome.blocked) this.spawnCallout(this.playerModel, '铁盾格挡！', 'accent');
+    this.shieldHp = Math.max(0, this.shieldHp - outcome.shieldAbsorbed);
+    if (outcome.shieldAbsorbed > 0) this.spawnCallout(this.playerModel, `护盾 -${outcome.shieldAbsorbed}`, 'accent');
+    this.p.hp = outcome.hpAfter;
+    if (outcome.hpDamage > 0) this.spawnCallout(this.playerModel, `-${outcome.hpDamage}`, 'bad');
+    if (outcome.revive) {
+      this.p.reviveUsed = true;
+      this.spawnCallout(this.playerModel, '断尾保命！', 'combo');
     }
     this.playerModel.hit(performance.now() / 1000);
     this.scene.shake(performance.now(), 0.06);
 
-    // 玩家反伤 / 河豚弹开
-    if (opts.melee && fromEnemy.alive) {
-      if (st.traits.includes('thorns') || st.traits.includes('thorn_turtle') || st.traits.includes('spiky_puffer')) {
-        const mult = st.traits.includes('thorn_turtle') || st.traits.includes('spiky_puffer') ? 0.5 : 0.28;
-        const ref = Math.max(2, Math.round(finalDmg * mult));
-        fromEnemy.hp = Math.max(0, fromEnemy.hp - ref);
-        this.spawnCallout(fromEnemy.model, `反刺 -${ref}`, 'accent');
-        if (fromEnemy.hp <= 0) this.onEnemyDefeated(fromEnemy);
-      }
-      if (st.traits.includes('bounce_knockback') || st.traits.includes('spiky_puffer')) {
-        const pushDir = fromEnemy.x >= this.p.x ? 1 : -1;
-        fromEnemy.x = Math.min(this.arenaMaxX, Math.max(ARENA_MIN_X, fromEnemy.x + pushDir * 1.4));
-        this.spawnCallout(fromEnemy.model, '弹飞！', 'accent');
-      }
+    if (outcome.reflect > 0 && fromEnemy.alive) {
+      fromEnemy.hp = Math.max(0, fromEnemy.hp - outcome.reflect);
+      this.spawnCallout(fromEnemy.model, `反刺 -${outcome.reflect}`, 'accent');
+      if (fromEnemy.hp <= 0) this.onEnemyDefeated(fromEnemy);
     }
-
-    // 壁虎断尾保命
-    if (this.p.hp <= 0 && st.traits.includes('revive_tail') && !this.p.reviveUsed) {
-      this.p.reviveUsed = true;
-      this.p.hp = Math.max(10, Math.round(this.p.maxHp * 0.4));
-      this.spawnCallout(this.playerModel, '断尾保命！', 'combo');
+    if (opts.melee && fromEnemy.alive && (st.traits.includes('bounce_knockback') || st.traits.includes('spiky_puffer'))) {
+      const pushDir = fromEnemy.x >= this.p.x ? 1 : -1;
+      fromEnemy.x = Math.min(this.arenaMaxX, Math.max(ARENA_MIN_X, fromEnemy.x + pushDir * 1.4));
+      this.spawnCallout(fromEnemy.model, '弹飞！', 'accent');
     }
   }
 
@@ -1951,7 +1985,7 @@ export class StageBattleArena {
       return;
     }
     const guarded = this.p.guardTime > 0;
-    this.damagePlayer(damage, en, { canHitAir: tag !== 'GROUND', melee: false });
+    this.damagePlayer(damage, en, { canHitAir: tag !== 'GROUND', melee: false, armorPierce: (move.ignoresDefRatio ?? 0) > 0 });
     this.lastMoveName = move.name.zh;
     const poison = this.stage.bossPassive?.poisonOnHit;
     if (poison) {

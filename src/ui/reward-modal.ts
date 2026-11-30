@@ -9,6 +9,7 @@ import {
   SIPHON_BANK_SOURCE,
   SIPHON_HEAL_RATIO,
   SIPHON_SHIELD_RATIO,
+  PART_LV3_EFFECTS,
   type LootOption,
   type PartDef,
 } from '../core';
@@ -157,6 +158,10 @@ export class RewardModal {
     const stats = el('div', 'reward-stats', statsBrief(def));
 
     card.append(top, name, source, role, stats);
+    const lv3 = PART_LV3_EFFECTS[def.id];
+    if (lv3 && (opt.badge.includes('Lv.3') || opt.badge.includes('满阶'))) {
+      card.append(el('div', 'reward-lv3', `Lv.3 质变：${lv3}`));
+    }
     if (opt.comboHint) card.append(el('div', 'reward-combo-hint', opt.comboHint));
     card.addEventListener('click', () => this.pick(opt));
     return card;
