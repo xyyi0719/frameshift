@@ -31,7 +31,7 @@ body { overflow: hidden; -webkit-user-select: none; user-select: none; }
 
 .hud-plate {
   position: absolute; top: 16px; left: 16px;
-  min-width: 260px; padding: 12px 14px;
+  min-width: 300px; padding: 12px 14px;
   background: var(--panel); border: 1px solid var(--panel-line);
   border-radius: var(--radius); color: var(--paper);
   backdrop-filter: blur(6px);
@@ -53,7 +53,7 @@ body { overflow: hidden; -webkit-user-select: none; user-select: none; }
 
 .combo-bar { display: flex; gap: 6px; margin-top: 10px; }
 .combo-step {
-  flex: 1; text-align: center; font-size: 12px; padding: 4px 6px;
+  flex: 1; text-align: center; font-size: 11px; padding: 4px 2px; white-space: nowrap;
   border-radius: 8px; background: rgba(255, 255, 255, 0.08); color: rgba(255, 255, 255, 0.65);
   transition: background 0.08s, color 0.08s, transform 0.08s;
 }

@@ -21,6 +21,22 @@ import {
 
 const DEG = Math.PI / 180;
 
+/** 攻击姿态偏移（度），叠加在待机动画之上：翅膀左右各自、尾巴独立。 */
+export interface AttackPose {
+  wingL: readonly [number, number, number];
+  wingR: readonly [number, number, number];
+  tail: readonly [number, number, number];
+  /** 出手瞬间翅膀放大（残影感），默认 1。 */
+  wingLScale?: number;
+  wingRScale?: number;
+}
+
+export const REST_POSE: AttackPose = {
+  wingL: [0, 0, 0],
+  wingR: [0, 0, 0],
+  tail: [0, 0, 0],
+};
+
 interface PartVisual {
   readonly placement: PlacedPart;
   readonly def: PartDef;
@@ -42,6 +58,12 @@ export class PartBatches {
   readonly group = new THREE.Group();
   private visuals: PartVisual[] = [];
   private readonly spawnAt = new Map<string, number>();
+  private pose: AttackPose = REST_POSE;
+
+  /** 设置攻击姿态（由场景的攻击动画驱动）。 */
+  setPose(pose: AttackPose): void {
+    this.pose = pose;
+  }
 
   constructor() {
     this.group.name = 'part-visuals';
@@ -196,9 +218,20 @@ export class PartBatches {
       holder.rotation.y += ly;
       holder.rotation.z += lz;
 
+      // 攻击姿态偏移
+      const off = def.slot === 'wings'
+        ? (placement.side === 'L' ? this.pose.wingL : this.pose.wingR)
+        : def.slot === 'tail' ? this.pose.tail : null;
+      if (off) {
+        holder.rotation.x += off[0] * DEG;
+        holder.rotation.y += off[1] * DEG;
+        holder.rotation.z += off[2] * DEG;
+      }
+
       const pop = spawnU < 1 ? 0.55 + 0.45 * spawnEase : 1;
       const pulse = placement.level >= 3 ? 1 + 0.03 * Math.sin(t * 6) : 1;
-      holder.scale.setScalar(placement.scale * pop * pulse);
+      const punchScale = def.slot === 'wings' ? (placement.side === 'L' ? this.pose.wingLScale ?? 1 : this.pose.wingRScale ?? 1) : 1;
+      holder.scale.setScalar(placement.scale * pop * pulse * punchScale);
 
       const away = 1 - spawnEase;
       const sy = spawnU < 1 ? 0.35 * away : 0;

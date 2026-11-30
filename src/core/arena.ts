@@ -28,9 +28,13 @@ export const ARENA_WAVES = 3;
 
 /* ------------------------------ 玩家 ------------------------------ */
 
+export type AttackWeapon = 'wingL' | 'wingR' | 'tail' | 'tailSpin';
+
 export interface ComboStep {
   /** 招式名（HUD 用）。 */
   name: string;
+  /** 用哪个部位打（表现层据此播放动作）。 */
+  weapon: AttackWeapon;
   /** 伤害倍率（× 玩家 ATK）。 */
   mult: number;
   /** 命中距离（从玩家中心到敌人边缘）。 */
@@ -50,12 +54,54 @@ export interface ComboStep {
   launch: number;
 }
 
-/** 三段连招：横斩 → 回斩 → 旋风斩（第三段全周、突进并挑飞）。 */
+/**
+ * 四段贴身连招（翅膀近战起手，尾巴收尾）：
+ * 左翼扇 → 右翼扇 → 尾横扫 → 回旋尾扫（全周、挑飞）
+ */
 export const COMBO_STEPS: readonly ComboStep[] = [
-  { name: '横斩', mult: 1.0, range: 1.45, arc: 1.15, windup: 4, active: 3, recover: 5, knock: 1.6, stun: 3, lunge: 0.55, launch: 0 },
-  { name: '回斩', mult: 1.2, range: 1.6, arc: 1.95, windup: 3, active: 3, recover: 6, knock: 2.0, stun: 4, lunge: 0.5, launch: 0 },
-  { name: '旋风斩', mult: 1.9, range: 2.15, arc: Math.PI, windup: 7, active: 4, recover: 12, knock: 4.6, stun: 8, lunge: 0.9, launch: 5.5 },
+  { name: '左翼扇', weapon: 'wingL', mult: 1.0, range: 1.45, arc: 1.05, windup: 4, active: 3, recover: 4, knock: 1.5, stun: 3, lunge: 0.45, launch: 0 },
+  { name: '右翼扇', weapon: 'wingR', mult: 1.1, range: 1.45, arc: 1.05, windup: 3, active: 3, recover: 5, knock: 1.8, stun: 3, lunge: 0.4, launch: 0 },
+  { name: '尾横扫', weapon: 'tail', mult: 1.5, range: 1.9, arc: 1.75, windup: 6, active: 4, recover: 7, knock: 4.2, stun: 6, lunge: 0.35, launch: 0 },
+  { name: '回旋尾扫', weapon: 'tailSpin', mult: 2.0, range: 2.2, arc: Math.PI, windup: 7, active: 5, recover: 12, knock: 4.6, stun: 8, lunge: 0.6, launch: 5.5 },
 ];
+
+/* ------------------------------ 羽毛弹（翅膀远程） ------------------------------ */
+
+export interface FeatherSpec {
+  /** 一次射出几根。 */
+  count: number;
+  /** 扇形总角（弧度）。 */
+  spread: number;
+  /** 飞行速度（米/秒）。 */
+  speed: number;
+  /** 伤害倍率（× 玩家 ATK）。 */
+  mult: number;
+  /** 射程（米）。 */
+  range: number;
+  /** 两次发射的最小间隔（tick）。 */
+  interval: number;
+  /** 起手前摇（tick）。 */
+  windup: number;
+  /** 收招（tick）。 */
+  recover: number;
+}
+
+export const FEATHER: FeatherSpec = { count: 3, spread: 0.32, speed: 14, mult: 0.8, range: 9, interval: 26, windup: 5, recover: 7 };
+/** 敌人进入这个距离内就改用贴身连招，不再射羽毛。 */
+export const MELEE_RANGE = 2.0;
+/** 羽毛的命中半径（米，加到敌人半径上）。 */
+export const FEATHER_HIT_RADIUS = 0.22;
+
+export interface Feather {
+  id: number;
+  x: number;
+  z: number;
+  dx: number;
+  dz: number;
+  /** 剩余射程（米）。 */
+  left: number;
+  dmg: number;
+}
 
 /** 连招间隔超过这个 tick 数就回到第一段。 */
 export const COMBO_RESET_TICKS = 26;
@@ -116,6 +162,11 @@ export interface PlayerState {
   phaseTicks: number;
   /** 目标敌人 id（出招期间锁定）。 */
   targetId: number;
+  /** 正在发射羽毛：> 0 为前摇倒计时，发射后进入收招（rangedRecover）。 */
+  ranged: number;
+  rangedRecover: number;
+  rangedCd: number;
+  rangedTargetId: number;
   /** 上一次起手是第几段。 */
   lastStep: number;
   lastAttackTick: number;
@@ -266,6 +317,7 @@ export interface ArenaState {
   wave: number;
   player: PlayerState;
   enemies: EnemyState[];
+  feathers: Feather[];
   pending: PendingSpawn[];
   phaseTicks: number;
   kills: number;
@@ -274,13 +326,15 @@ export interface ArenaState {
 }
 
 export type ArenaEvent =
-  | { type: 'combo'; step: number; x: number; z: number; fx: number; fz: number }
+  | { type: 'combo'; step: number; weapon: AttackWeapon; x: number; z: number; fx: number; fz: number }
   | { type: 'hit'; x: number; z: number; y: number; damage: number; heavy: boolean; killed: boolean; targetId: number }
   | { type: 'kill'; x: number; z: number; kind: EnemyKind; targetId: number }
   | { type: 'hurt'; x: number; z: number; damage: number }
   | { type: 'spawn'; x: number; z: number; kind: EnemyKind }
   | { type: 'wave'; wave: number; total: number }
   | { type: 'dodge'; kind: DodgeKind; x: number; z: number; dx: number; dz: number }
+  | { type: 'feather'; x: number; z: number; dx: number; dz: number }
+  | { type: 'featherHit'; x: number; z: number; damage: number; targetId: number; killed: boolean }
   | { type: 'end'; result: 'won' | 'lost' };
 
 /* ------------------------------ 工具 ------------------------------ */
@@ -361,6 +415,10 @@ export function createArena(seed = 1): ArenaState {
       phase: 'none',
       phaseTicks: 0,
       targetId: -1,
+      ranged: 0,
+      rangedRecover: 0,
+      rangedCd: 0,
+      rangedTargetId: -1,
       lastStep: COMBO_STEPS.length - 1,
       lastAttackTick: -999,
       invuln: 0,
@@ -372,6 +430,7 @@ export function createArena(seed = 1): ArenaState {
       lastPulseZ: 0,
     },
     enemies: [],
+    feathers: [],
     pending: [],
     phaseTicks: START_DELAY_TICKS,
     kills: 0,
@@ -419,6 +478,7 @@ export function stepArena(s: ArenaState, input: ArenaInput, events: ArenaEvent[]
   if (s.phase === 'won' || s.phase === 'lost') return events;
   s.tick += 1;
   updatePlayer(s, input, events);
+  updateFeathers(s, events);
   updatePending(s, events);
   updateEnemies(s, events);
   resolveFlow(s, events);
@@ -488,23 +548,52 @@ function updatePlayer(s: ArenaState, input: ArenaInput, events: ArenaEvent[]): v
       p.dodge = { kind: 'dash', ticks: DODGE_DASH.ticks, total: DODGE_DASH.ticks, dx, dz };
       p.combo = -1;
       p.phase = 'none';
+      p.ranged = 0;
+      p.rangedRecover = 0;
       events.push({ type: 'dodge', kind: 'dash', x: p.x, z: p.z, dx, dz });
     } else if (canDodge && inCombat && backAngle > BACKWARD_ANGLE) {
       // 后空翻：交战中往身后点
       p.dodge = { kind: 'backflip', ticks: DODGE_BACKFLIP.ticks, total: DODGE_BACKFLIP.ticks, dx, dz };
       p.combo = -1;
       p.phase = 'none';
+      p.ranged = 0;
+      p.rangedRecover = 0;
       events.push({ type: 'dodge', kind: 'backflip', x: p.x, z: p.z, dx, dz });
     } else {
-      // 普通点击：立刻打断连招，移动优先
+      // 普通点击：立刻打断连招 / 发射，移动优先
       p.combo = -1;
       p.phase = 'none';
+      p.ranged = 0;
+      p.rangedRecover = 0;
     }
     p.lastPulseTick = now;
     p.lastPulseX = dx;
     p.lastPulseZ = dz;
     // 移动意图：短暂不起新招，保证点击后一定先走
     p.attackHold = MOVE_INTENT_TICKS;
+  }
+
+  if (p.rangedCd > 0) p.rangedCd -= 1;
+
+  // ---- 羽毛弹：手里没活、没在赶路、敌人在中距离 → 抬翅发射 ----
+  if (p.combo < 0 && p.ranged === 0 && p.rangedRecover > 0) {
+    p.rangedRecover -= 1;
+    moveScale = 0.4;
+  }
+  if (p.combo < 0 && p.ranged > 0) {
+    moveScale = 0.2;
+    p.ranged -= 1;
+    const target = s.enemies.find((e) => e.id === p.rangedTargetId);
+    if (target && targetable(target)) {
+      const d = norm(target.x - p.x, target.z - p.z);
+      p.fx = d.x;
+      p.fz = d.z;
+    }
+    if (p.ranged <= 0) {
+      fireFeathers(s, events);
+      p.rangedRecover = FEATHER.recover;
+      p.rangedCd = FEATHER.interval;
+    }
   }
 
   // ---- 连招 ----
@@ -540,7 +629,7 @@ function updatePlayer(s: ArenaState, input: ArenaInput, events: ArenaEvent[]): v
         }
         p.phase = 'active';
         p.phaseTicks = step.active;
-        events.push({ type: 'combo', step: p.combo, x: p.x, z: p.z, fx: p.fx, fz: p.fz });
+        events.push({ type: 'combo', step: p.combo, weapon: step.weapon, x: p.x, z: p.z, fx: p.fx, fz: p.fz });
         applyHits(s, step, events);
       }
     } else if (p.phase === 'active') {
@@ -555,9 +644,21 @@ function updatePlayer(s: ArenaState, input: ArenaInput, events: ArenaEvent[]): v
     p.phaseTicks -= 1;
   }
 
-  // 没在攻击 → 自动索敌起手（刚点过地不起新招；正在赶路时只有贴脸才起手，移动优先）
-  if (p.combo < 0 && p.attackHold <= 0) {
+  // 没在攻击 → 自动索敌（刚点过地不起新招；正在赶路时只有贴脸才起手，移动优先）
+  if (p.combo < 0 && p.ranged <= 0 && p.rangedRecover <= 0 && p.attackHold <= 0) {
     const target = nearestEnemy(s, inLen > 0.2 ? AUTO_ATTACK_RANGE * 0.62 : AUTO_ATTACK_RANGE);
+    // 远程：站定时，最近的敌人在 MELEE_RANGE ~ FEATHER.range 之间 → 发射羽毛
+    if (!target && inLen <= 0.2 && p.rangedCd <= 0) {
+      const far = nearestEnemy(s, FEATHER.range);
+      if (far && len(far.x - p.x, far.z - p.z) - far.radius > MELEE_RANGE) {
+        const d = norm(far.x - p.x, far.z - p.z);
+        p.fx = d.x;
+        p.fz = d.z;
+        p.ranged = FEATHER.windup;
+        p.rangedTargetId = far.id;
+        p.rangedCd = FEATHER.interval + FEATHER.windup;
+      }
+    }
     if (target) {
       const next = s.tick - p.lastAttackTick > COMBO_RESET_TICKS ? 0 : (p.lastStep + 1) % COMBO_STEPS.length;
       const d = norm(target.x - p.x, target.z - p.z);
@@ -571,7 +672,7 @@ function updatePlayer(s: ArenaState, input: ArenaInput, events: ArenaEvent[]): v
       p.lastAttackTick = s.tick;
     }
   }
-  if (p.combo < 0) {
+  if (p.combo < 0 && p.ranged <= 0) {
     if (inLen > 0.01) {
       p.fx = dir.x;
       p.fz = dir.z;
@@ -629,6 +730,64 @@ function applyHits(s: ArenaState, step: ComboStep, events: ArenaEvent[]): void {
     const heavy = step === COMBO_STEPS[COMBO_STEPS.length - 1];
     events.push({ type: 'hit', x: e.x, z: e.z, y: e.y, damage, heavy, killed, targetId: e.id });
   }
+}
+
+function fireFeathers(s: ArenaState, events: ArenaEvent[]): void {
+  const p = s.player;
+  const base = Math.atan2(-p.fz, p.fx);
+  for (let i = 0; i < FEATHER.count; i += 1) {
+    const k = FEATHER.count === 1 ? 0 : i / (FEATHER.count - 1) - 0.5;
+    const a = base + k * FEATHER.spread;
+    const dx = Math.cos(a);
+    const dz = -Math.sin(a);
+    s.feathers.push({
+      id: s.nextId,
+      x: p.x + dx * 0.6,
+      z: p.z + dz * 0.6,
+      dx,
+      dz,
+      left: FEATHER.range,
+      dmg: Math.max(1, Math.round(p.atk * FEATHER.mult)),
+    });
+    s.nextId += 1;
+    events.push({ type: 'feather', x: p.x, z: p.z, dx, dz });
+  }
+}
+
+function updateFeathers(s: ArenaState, events: ArenaEvent[]): void {
+  const step = FEATHER.speed / ARENA_TICK_RATE;
+  const alive: Feather[] = [];
+  for (const f of s.feathers) {
+    if (f.left <= 0) continue;
+    f.x += f.dx * step;
+    f.z += f.dz * step;
+    f.left -= step;
+    let hit = false;
+    for (const e of s.enemies) {
+      if (!targetable(e)) continue;
+      if (len(e.x - f.x, e.z - f.z) <= e.radius + FEATHER_HIT_RADIUS) {
+        e.hp -= f.dmg;
+        e.kx = f.dx * 1.2;
+        e.kz = f.dz * 1.2;
+        const killed = e.hp <= 0;
+        if (killed) {
+          e.state = 'dead';
+          e.stateTicks = 0;
+          e.hp = 0;
+          s.kills += 1;
+          events.push({ type: 'kill', x: e.x, z: e.z, kind: e.kind, targetId: e.id });
+        } else if (e.state !== 'hurt') {
+          e.state = 'hurt';
+          e.stateTicks = 4;
+        }
+        events.push({ type: 'featherHit', x: f.x, z: f.z, damage: f.dmg, targetId: e.id, killed });
+        hit = true;
+        break;
+      }
+    }
+    if (!hit && Math.abs(f.x) <= ARENA_HALF && Math.abs(f.z) <= ARENA_HALF) alive.push(f);
+  }
+  s.feathers = alive;
 }
 
 function updatePending(s: ArenaState, events: ArenaEvent[]): void {
@@ -859,6 +1018,8 @@ export function arenaHash(s: ArenaState): string {
   mix(p.hp);
   mix(p.combo);
   mix(p.dodge ? 1 : 0);
+  mix(p.ranged);
+  mix(s.feathers.length);
   for (const e of s.enemies) {
     mix(e.id);
     mix(e.x);

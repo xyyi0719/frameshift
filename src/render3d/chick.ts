@@ -22,7 +22,7 @@ import {
   makeOutlineGeometry,
 } from './geometry';
 import { createBlobShadow, getGlowSpriteTexture, materialForKind, outlineMaterial, toonMaterial } from './materials';
-import { PartBatches } from './parts';
+import { PartBatches, type AttackPose } from './parts';
 
 export const SLOT_ANCHORS: Record<SlotId, readonly [number, number, number]> = {
   body: [0, 1.12, 0],
@@ -220,6 +220,11 @@ export class ChickModel {
   /** 身体前倾 / 后仰（弧度，正值向前倾）。 */
   setLean(v: number): void {
     this.lean = v;
+  }
+
+  /** 攻击姿态：翅膀左右、尾巴的旋转偏移（度）。 */
+  setAttackPose(pose: AttackPose): void {
+    this.batches.setPose(pose);
   }
 
   hit(now: number): void {

@@ -71,10 +71,56 @@ describe('arena · 基础', () => {
     expect(armorMitigation(40)).toBeGreaterThan(0.3);
   });
 
-  it('三段连招的最后一段是全周重击', () => {
+  it('四段连招：翅膀两段起手、尾巴两段收尾，最后一段全周重击', () => {
+    expect(COMBO_STEPS.map((c) => c.weapon)).toEqual(['wingL', 'wingR', 'tail', 'tailSpin']);
     const last = COMBO_STEPS[COMBO_STEPS.length - 1];
     expect(last.arc).toBe(Math.PI);
     expect(last.mult).toBeGreaterThan(COMBO_STEPS[0].mult);
+    expect(last.launch).toBeGreaterThan(0);
+    expect(COMBO_STEPS.slice(0, 3).every((c) => c.launch === 0)).toBe(true);
+  });
+
+  it('羽毛弹：站定时、敌人在中距离 → 自动发射三根，飞行后命中扣血', () => {
+    const s = createArena(6);
+    s.phaseTicks = 9999;
+    const def = ENEMY_DEFS.undead_axe;
+    s.enemies.push({
+      id: 801, kind: def.kind, name: def.name, x: s.player.x + 6, z: s.player.z, hp: 999, maxHp: 999,
+      atk: 0, speed: 0, radius: def.radius, fx: -1, fz: 0, state: 'chase', stateTicks: 0, kx: 0, kz: 0, y: 0, vy: 0, moving: false,
+    });
+    const ev: ArenaEvent[] = [];
+    for (let i = 0; i < 60; i += 1) stepArena(s, IDLE_INPUT, ev);
+    expect(ev.filter((e) => e.type === 'feather').length).toBeGreaterThanOrEqual(3);
+    const hits = ev.filter((e) => e.type === 'featherHit');
+    expect(hits.length).toBeGreaterThanOrEqual(1);
+    const e = s.enemies.find((k) => k.id === 801)!;
+    expect(e.hp).toBeLessThan(999);
+    expect(s.feathers.length).toBe(0); // 打完就清
+    expect(s.player.combo).toBe(-1); // 远程不占用近战连招
+  });
+
+  it('羽毛弹不会在贴身时发射（改用近战连招）', () => {
+    const s = createArena(6);
+    s.phaseTicks = 9999;
+    dummy(s, 1.0, 802);
+    const ev: ArenaEvent[] = [];
+    for (let i = 0; i < 20; i += 1) stepArena(s, IDLE_INPUT, ev);
+    expect(ev.some((e) => e.type === 'feather')).toBe(false);
+    expect(s.player.combo).toBeGreaterThanOrEqual(0);
+  });
+
+  it('点击移动会打断羽毛发射的起手', () => {
+    const s = createArena(6);
+    s.phaseTicks = 9999;
+    const def = ENEMY_DEFS.undead_axe;
+    s.enemies.push({
+      id: 803, kind: def.kind, name: def.name, x: s.player.x + 6, z: s.player.z, hp: 999, maxHp: 999,
+      atk: 0, speed: 0, radius: def.radius, fx: -1, fz: 0, state: 'chase', stateTicks: 0, kx: 0, kz: 0, y: 0, vy: 0, moving: false,
+    });
+    stepArena(s, IDLE_INPUT, []);
+    expect(s.player.ranged).toBeGreaterThan(0);
+    stepArena(s, P(0, 1), []);
+    expect(s.player.ranged).toBe(0);
   });
 
   it('三波数量在 5~8 之间', () => {
@@ -266,7 +312,7 @@ function kiteInput(s: ReturnType<typeof createArena>): ArenaInput {
         e.stateTicks = 9999;
       }
       stepArena(s, { x: 0, z: 0, target: null, pulse: null }, evs);
-      if (evs.some((e2) => e2.type === 'combo' && e2.step === 2)) seenSpin = true;
+      if (evs.some((e2) => e2.type === 'combo' && e2.weapon === 'tailSpin')) seenSpin = true;
       if (e) {
         maxY = Math.max(maxY, e.y);
         if (e.y > 0.2) launched = true;

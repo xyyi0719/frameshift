@@ -12,6 +12,65 @@ import { ARENA_HALF } from '../core/arena';
 import { ChickModel } from './chick';
 import { UndeadModel } from './undead';
 import { getGlowSpriteTexture, outlineMaterial, toonMaterial } from './materials';
+import { REST_POSE, type AttackPose } from './parts';
+import { COMBO_STEPS, FEATHER, type AttackWeapon } from '../core/arena';
+
+/* ------------------------------ 攻击动画 ------------------------------ */
+
+type V3 = readonly [number, number, number];
+const REST: V3 = [0, 0, 0];
+const mirror = (v: V3): V3 => [-v[0], -v[1], -v[2]];
+const lerp3 = (a: V3, b: V3, k: number): V3 => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+const easeOut = (k: number): number => 1 - (1 - k) ** 3;
+const smooth = (k: number): number => k * k * (3 - 2 * k);
+const clamp01 = (k: number): number => Math.max(0, Math.min(1, k));
+
+/** 每个招式的三个关键姿态：蓄力（拉开）→ 出手（打出去）→ 收招回位。 */
+interface KeyPoses {
+  cocked: AttackPose;
+  strike: AttackPose;
+  /** 身体：拧腰（弧度，正向 = 向左甩）、下蹲（米）、前倾。 */
+  cockedBody: { yaw: number; crouch: number; lean: number };
+  strikeBody: { yaw: number; crouch: number; lean: number };
+}
+
+const KEY: Record<AttackWeapon | 'feather', KeyPoses> = {
+  // 左翼扇：左翼抬高向外后拉，身体右拧；出手时左翼向前内方猛扇过去（翅膀瞬间放大），身体向左甩
+  wingL: {
+    cocked: { wingL: [-70, 75, 0], wingR: [15, -10, 0], tail: REST, wingLScale: 1.15 },
+    strike: { wingL: [30, -115, 0], wingR: [-12, 18, 0], tail: [-10, 0, 0], wingLScale: 1.4 },
+    cockedBody: { yaw: -0.3, crouch: 0.04, lean: -0.05 },
+    strikeBody: { yaw: 0.45, crouch: 0, lean: 0.25 },
+  },
+  // 右翼扇：镜像
+  wingR: {
+    cocked: { wingL: [15, -10, 0], wingR: [-70, 75, 0], tail: REST, wingRScale: 1.15 },
+    strike: { wingL: [-12, 18, 0], wingR: [30, -115, 0], tail: [-10, 0, 0], wingRScale: 1.4 },
+    cockedBody: { yaw: 0.3, crouch: 0.04, lean: -0.05 },
+    strikeBody: { yaw: -0.45, crouch: 0, lean: 0.25 },
+  },
+  // 尾横扫：下蹲压低重心，尾巴压平甩到一侧蓄力，再贴着地面扫到另一侧（角度不跨过身体），腰跟着拧
+  tail: {
+    cocked: { wingL: [20, 0, 0], wingR: [20, 0, 0], tail: [95, 72, 0] },
+    strike: { wingL: [-15, 0, 0], wingR: [-15, 0, 0], tail: [108, -48, 0] },
+    cockedBody: { yaw: -0.55, crouch: 0.16, lean: 0.12 },
+    strikeBody: { yaw: 0.42, crouch: 0.05, lean: 0.2 },
+  },
+  // 回旋尾扫：蹲一下起跳，尾巴甩平画一整圈
+  tailSpin: {
+    cocked: { wingL: [30, 0, 0], wingR: [30, 0, 0], tail: [80, 55, 0] },
+    strike: { wingL: [-10, 0, 0], wingR: [-10, 0, 0], tail: [100, 0, 0] },
+    cockedBody: { yaw: -0.35, crouch: 0.2, lean: 0.1 },
+    strikeBody: { yaw: 0, crouch: 0, lean: 0.05 },
+  },
+  // 羽毛弹：双翼向后一收，再向前一抖拍出去，身体先后仰再前送
+  feather: {
+    cocked: { wingL: [70, 45, 0], wingR: mirror([70, 45, 0] as V3), tail: [-15, 0, 0], wingLScale: 1.15, wingRScale: 1.15 },
+    strike: { wingL: [-60, -70, 0], wingR: mirror([-60, -70, 0] as V3), tail: [10, 0, 0], wingLScale: 1.35, wingRScale: 1.35 },
+    cockedBody: { yaw: 0, crouch: 0.02, lean: -0.2 },
+    strikeBody: { yaw: 0, crouch: 0, lean: 0.3 },
+  },
+};
 
 export interface RenderStats {
   fps: number;
@@ -196,6 +255,24 @@ function flatRing(inner: number, outer: number, seg = 32, start = 0, length = Ma
   return mesh;
 }
 
+function lerpPose(a: AttackPose, b: AttackPose, k: number): AttackPose {
+  const sa = a.wingLScale ?? 1;
+  const sb = b.wingLScale ?? 1;
+  const ra = a.wingRScale ?? 1;
+  const rb = b.wingRScale ?? 1;
+  return {
+    wingL: lerp3(a.wingL, b.wingL, k),
+    wingR: lerp3(a.wingR, b.wingR, k),
+    tail: lerp3(a.tail, b.tail, k),
+    wingLScale: sa + (sb - sa) * k,
+    wingRScale: ra + (rb - ra) * k,
+  };
+}
+
+function lerpBody(a: { yaw: number; crouch: number; lean: number }, b: { yaw: number; crouch: number; lean: number }, k: number): { yaw: number; crouch: number; lean: number } {
+  return { yaw: a.yaw + (b.yaw - a.yaw) * k, crouch: a.crouch + (b.crouch - a.crouch) * k, lean: a.lean + (b.lean - a.lean) * k };
+}
+
 export class ArenaScene {
   readonly scene = new THREE.Scene();
   readonly camera: THREE.PerspectiveCamera;
@@ -216,6 +293,15 @@ export class ArenaScene {
   private readonly alertTex: THREE.CanvasTexture;
   private readonly fxGroup = new THREE.Group();
   private readonly tmp = new THREE.Vector3();
+  // 攻击动画的当前姿态（逐帧向目标姿态过渡）
+  private poseCur: AttackPose = { wingL: [0, 0, 0], wingR: [0, 0, 0], tail: [0, 0, 0] };
+  private bodyCur = { yaw: 0, crouch: 0, lean: 0 };
+  private readonly twistQ = new THREE.Quaternion();
+  /** 开发调试：强制显示某个招式某个阶段某个进度的姿态。 */
+  debugPose: { weapon: AttackWeapon | 'feather'; phase: 'windup' | 'active' | 'recover'; k: number } | null = null;
+  /** 开发调试：相机距离倍率（<1 拉近）。 */
+  debugZoom = 1;
+  private readonly feathers: { mesh: THREE.Mesh; glow: THREE.Sprite }[] = [];
   private readonly flipAxis = new THREE.Vector3();
   private readonly flipQ = new THREE.Quaternion();
   private readonly identityQ = new THREE.Quaternion();
@@ -337,6 +423,22 @@ export class ArenaScene {
     this.moveMark.position.y = 0.04;
     this.moveMark.visible = false;
     this.fxGroup.add(this.moveMark);
+    // 羽毛弹：细长羽片 + 光晕拖尾
+    const featherGeo = new THREE.ConeGeometry(0.11, 0.8, 4);
+    featherGeo.scale(1, 1, 0.35);
+    const featherMat = new THREE.MeshToonMaterial({ color: 0xf6fbff, emissive: 0x7fe9ff, emissiveIntensity: 0.6 });
+    for (let i = 0; i < 24; i += 1) {
+      const mesh = new THREE.Mesh(featherGeo, featherMat);
+      mesh.visible = false;
+      mesh.renderOrder = 2;
+      const fglow = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: glow, color: 0x9ff0ff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.8 }),
+      );
+      fglow.scale.set(0.6, 0.6, 1);
+      fglow.visible = false;
+      this.fxGroup.add(mesh, fglow);
+      this.feathers.push({ mesh, glow: fglow });
+    }
     this.scene.add(this.fxGroup);
 
     this.resize();
@@ -599,21 +701,64 @@ export class ArenaScene {
     } else {
       this.playerPivot.quaternion.copy(this.identityQ);
     }
-    if (p.combo >= 0) {
-      const heavy = p.combo === 2;
-      if (p.phase === 'windup') {
-        lunge = heavy ? -0.22 : -0.12;
-        lean = -0.2; // 蓄力后仰
-      } else if (p.phase === 'active') {
-        lunge = heavy ? 0.22 : 0.26;
-        lean = 0.32; // 出手前倾
+    // ---- 攻击姿态：按招式 / 阶段 / 进度取目标姿态，逐帧平滑过渡 ----
+    const bodyTarget = { yaw: 0, crouch: 0, lean: p.moving ? 0.13 : 0 };
+    let poseTarget: AttackPose = { wingL: [0, 0, 0], wingR: [0, 0, 0], tail: [0, 0, 0] };
+    let lungeTarget = 0;
+    const dbg = this.debugPose;
+    const weapon: AttackWeapon | 'feather' | null = dbg
+      ? dbg.weapon
+      : p.combo >= 0
+        ? COMBO_STEPS[p.combo].weapon
+        : p.ranged > 0 || p.rangedRecover > 0
+          ? 'feather'
+          : null;
+    if (weapon) {
+      const kp = KEY[weapon];
+      let phase: 'windup' | 'active' | 'recover' = 'windup';
+      let k = 0;
+      if (dbg) {
+        phase = dbg.phase;
+        k = dbg.k;
+      } else if (weapon === 'feather') {
+        if (p.ranged > 0) {
+          phase = 'windup';
+          k = 1 - p.ranged / FEATHER.windup;
+        } else {
+          phase = 'recover';
+          k = 1 - p.rangedRecover / FEATHER.recover;
+        }
       } else {
-        lunge = 0.04;
-        lean = 0.1;
+        const step = COMBO_STEPS[p.combo];
+        const ph: 'windup' | 'active' | 'recover' = p.phase === 'active' || p.phase === 'recover' ? p.phase : 'windup';
+        phase = ph;
+        k = 1 - p.phaseTicks / Math.max(1, step[ph]);
       }
-    } else if (p.moving) {
-      lean = 0.13;
+      k = clamp01(k);
+      if (phase === 'windup') {
+        poseTarget = lerpPose(REST_POSE, kp.cocked, easeOut(k));
+        Object.assign(bodyTarget, lerpBody({ yaw: 0, crouch: 0, lean: bodyTarget.lean }, kp.cockedBody, easeOut(k)));
+        lungeTarget = -0.1 * easeOut(k);
+      } else if (phase === 'active') {
+        poseTarget = lerpPose(kp.cocked, kp.strike, easeOut(k));
+        Object.assign(bodyTarget, lerpBody(kp.cockedBody, kp.strikeBody, easeOut(k)));
+        lungeTarget = 0.22 * easeOut(k) - 0.1 * (1 - k);
+      } else {
+        poseTarget = lerpPose(kp.strike, REST_POSE, smooth(k));
+        Object.assign(bodyTarget, lerpBody(kp.strikeBody, { yaw: 0, crouch: 0, lean: bodyTarget.lean }, smooth(k)));
+        lungeTarget = 0.12 * (1 - smooth(k));
+      }
     }
+    // 逐帧过渡：翅膀快、身体稍慢 → 动作连贯不跳
+    const kw = Math.min(1, dt * 34);
+    const kb = Math.min(1, dt * 20);
+    this.poseCur = lerpPose(this.poseCur, poseTarget, kw);
+    this.bodyCur.yaw += (bodyTarget.yaw - this.bodyCur.yaw) * kb;
+    this.bodyCur.crouch += (bodyTarget.crouch - this.bodyCur.crouch) * kb;
+    this.bodyCur.lean += (bodyTarget.lean - this.bodyCur.lean) * kb;
+    lean = this.bodyCur.lean;
+    lunge = lungeTarget;
+    this.player.setAttackPose(this.poseCur);
     if (p.invuln > 8) lean = -0.28; // 刚受击后仰
     // 旋风斩：先加速后减速转一圈，并带一个小跳
     if (this.spin >= 0) {
@@ -627,6 +772,18 @@ export class ArenaScene {
       }
     }
 
+    // 拧腰：在朝向之上再转一个角度（闪避 / 旋风时由它们的四元数接管）
+    if (!p.dodge && this.spin < 0) {
+      if (Math.abs(this.bodyCur.yaw) > 1e-3) {
+        this.twistQ.setFromAxisAngle(UP_AXIS, this.bodyCur.yaw);
+        this.playerPivot.quaternion.copy(this.twistQ);
+      } else {
+        this.playerPivot.quaternion.copy(this.identityQ);
+      }
+    }
+    this.playerPivot.position.y = -this.bodyCur.crouch;
+    this.playerPivot.scale.set(1 + this.bodyCur.crouch * 0.6, 1 - this.bodyCur.crouch * 1.2, 1 + this.bodyCur.crouch * 0.6);
+
     this.player.setWorld(this.playerVis.x, hop, this.playerVis.z);
     this.player.setHeading(p.fx, p.fz);
     this.player.setMoving(p.moving);
@@ -635,6 +792,7 @@ export class ArenaScene {
     this.player.root.visible = !(p.invuln > 0 && Math.floor(now * 18) % 2 === 0);
     this.player.update(dt, now, true);
     this.torch.position.set(p.x, 3.4, p.z + 1.2);
+    this.syncFeathers(state);
 
     // 敌人
     const seen = new Set<number>();
@@ -718,14 +876,33 @@ export class ArenaScene {
   onEvent(ev: ArenaEvent): number {
     switch (ev.type) {
       case 'combo': {
-        if (ev.step === 2) {
+        if (ev.weapon === 'tailSpin') {
           this.spin = 0;
           this.spawnShock(ev.x, ev.z);
           this.burst(ev.x, 0.1, ev.z, 12, 0x9a8a6a, 6, 0.6, 2.2);
         } else {
-          this.spawnSlash(ev.x, ev.z, ev.fx, ev.fz, ev.step === 1);
+          this.spawnSlash(ev.x, ev.z, ev.fx, ev.fz, ev.weapon);
         }
         return 0;
+      }
+      case 'feather': {
+        // 从两翼尖拍出：翼侧火花
+        const lx = -ev.dz * 0.9;
+        const lz = ev.dx * 0.9;
+        this.burst(ev.x + lx, 1.3, ev.z + lz, 4, 0xdff6ff, 3, 0.6, 0.4);
+        this.burst(ev.x - lx, 1.3, ev.z - lz, 4, 0xdff6ff, 3, 0.6, 0.4);
+        this.addShake(0.06);
+        return 0.02;
+      }
+      case 'featherHit': {
+        const v = this.enemyViews.get(ev.targetId);
+        if (v) {
+          v.flash = 0.7;
+          v.model.hit(this.lastVisualNow);
+        }
+        this.spawnImpact(ev.x, 1.0, ev.z, 0.6);
+        this.burst(ev.x, 1.0, ev.z, 4, 0xcdf3ff, 3, 1, 0.3);
+        return 0.015;
       }
       case 'hit': {
         const v = this.enemyViews.get(ev.targetId);
@@ -762,19 +939,68 @@ export class ArenaScene {
     }
   }
 
-  private spawnSlash(x: number, z: number, fx: number, fz: number, reverse: boolean): void {
+  private spawnSlash(x: number, z: number, fx: number, fz: number, weapon: AttackWeapon): void {
     const s = this.slashes.find((k) => k.life <= 0) ?? this.slashes[0];
     const yaw = Math.atan2(-fz, fx);
     const g = s.group;
-    g.position.set(x, 0.75, z);
-    // 第二刀反向扫，形成「来回斩」
-    g.rotation.set(Math.PI / 2, 0, reverse ? -yaw + Math.PI + 0.6 : -yaw - 0.6);
-    s.spin = reverse ? -9 : 9;
+    // 朝向的右手边
+    const sx = -fz;
+    const sz = fx;
+    let off = 0;
+    let h = 0.75;
+    let color = 0xffffff;
+    let spinDir = 9;
+    switch (weapon) {
+      case 'wingL':
+        off = -0.55;
+        h = 1.25;
+        color = 0xbfe8ff;
+        spinDir = -9;
+        break;
+      case 'wingR':
+        off = 0.55;
+        h = 1.25;
+        color = 0xbfe8ff;
+        spinDir = 9;
+        break;
+      case 'tail':
+        off = 0;
+        h = 0.45;
+        color = 0xffc24a;
+        spinDir = -12;
+        break;
+    }
+    g.position.set(x + sx * off, h, z + sz * off);
+    g.rotation.set(Math.PI / 2, 0, -yaw - spinDir * 0.07);
+    s.spin = spinDir;
     s.mats[0].color.set(0xffffff);
-    s.mats[1].color.set(reverse ? 0xffb347 : 0x9fd8ff);
-    s.life = 0.17;
+    s.mats[1].color.set(color);
+    s.life = weapon === 'tail' ? 0.22 : 0.16;
     s.maxLife = s.life;
+    s.to = weapon === 'tail' ? 1.6 : 1.15;
+    g.scale.setScalar(weapon === 'tail' ? 1.25 : 0.9);
     g.visible = true;
+  }
+
+  /** 羽毛弹同步到网格池。 */
+  private syncFeathers(state: ArenaState): void {
+    let i = 0;
+    for (const f of state.feathers) {
+      if (i >= this.feathers.length) break;
+      const v = this.feathers[i];
+      i += 1;
+      const wob = 1.0 + Math.sin(state.tick * 1.7 + f.id) * 0.06;
+      v.mesh.position.set(f.x, wob, f.z);
+      v.mesh.rotation.set(0, Math.atan2(-f.dz, f.dx), -Math.PI / 2);
+      v.mesh.rotateX(state.tick * 0.9);
+      v.mesh.visible = true;
+      v.glow.position.set(f.x - f.dx * 0.3, wob, f.z - f.dz * 0.3);
+      v.glow.visible = true;
+    }
+    for (; i < this.feathers.length; i += 1) {
+      this.feathers[i].mesh.visible = false;
+      this.feathers[i].glow.visible = false;
+    }
   }
 
   private spawnShock(x: number, z: number): void {
@@ -908,8 +1134,9 @@ export class ArenaScene {
     const sx = sh > 0 ? Math.sin(now * 0.09) * sh * 0.3 : 0;
     const sz = sh > 0 ? Math.cos(now * 0.11) * sh * 0.3 : 0;
 
-    const h = Math.sin(CAMERA_PITCH) * CAMERA_DIST;
-    const d = Math.cos(CAMERA_PITCH) * CAMERA_DIST;
+    const dist = CAMERA_DIST * this.debugZoom;
+    const h = Math.sin(CAMERA_PITCH) * dist;
+    const d = Math.cos(CAMERA_PITCH) * dist;
     this.camera.position.set(this.followX + sx, h, this.followZ + d + sz);
     this.camera.lookAt(this.followX + sx, 0.4, this.followZ + sz);
     this.renderer.render(this.scene, this.camera);
