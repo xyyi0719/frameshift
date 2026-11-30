@@ -528,7 +528,27 @@ export class App {
     this.meta = { ...this.meta, expedition: result.run };
     writeMetaSave(this.meta);
     if (!result.canRetry) {
-      this.showToast('上次远征在关内中断且重开机会已用完，远征结束', 'bad');
+      const backdrop = el('div', 'starting-pick-backdrop');
+      const card = el('div', 'starting-pick-card interruption-card');
+      card.append(
+        el('div', 'eyebrow', 'EXPEDITION ENDED · 中断恢复'),
+        el('h3', '', `远征在第 ${run.stageNumber} 关中断超过 1 次，已结束`),
+        el('p', 'interruption-desc', '本局只有 1 次免费重开当前关的机会，第二次中断视同放弃；已落袋的源质、图鉴与首通解锁保留。'),
+      );
+      const again = el('button', 'btn primary', '开新远征');
+      again.type = 'button';
+      again.addEventListener('click', () => {
+        backdrop.remove();
+        this.startNewExpedition();
+      });
+      const close = el('button', 'btn ghost', '回到主页面');
+      close.type = 'button';
+      close.addEventListener('click', () => backdrop.remove());
+      const actions = el('div', 'interruption-actions');
+      actions.append(again, close);
+      card.append(actions);
+      backdrop.append(card);
+      this.root.append(backdrop);
       this.renderSelectScreen();
       return;
     }
@@ -874,6 +894,14 @@ export class App {
     return `出战小鸡：HP ${this.stats.hp} · ATK ${this.stats.atk} · DEF ${this.stats.def} · 已装 ${countParts(this.creature)} 项 · 源质 ${this.source}`;
   }
 
+  private unlockedPracticeStages(): number[] {
+    const out = [1];
+    for (let n = 2; n <= 8; n += 1) {
+      if (this.meta.clearedLevels[`stage-${n - 1}`]?.cleared === true) out.push(n);
+    }
+    return out;
+  }
+
   private renderSelectScreen(): void {
     if (!this.levelSelectScreen) return;
     this.levelSelectScreen.render(
@@ -884,6 +912,7 @@ export class App {
       this.meta.expedition
         ? { active: this.meta.expedition.active, stageNumber: this.meta.expedition.stageNumber, inStage: this.meta.expedition.inStage }
         : null,
+      this.unlockedPracticeStages(),
     );
   }
 

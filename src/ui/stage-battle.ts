@@ -2229,8 +2229,8 @@ export class StageBattleArena {
       this.dirBtn.textContent = '退出到目录';
       this.retryBtn.textContent = '再试本关';
       const retreats = this.autoBar.querySelectorAll<HTMLButtonElement>('.retreat-btn');
-      retreats[0] && (retreats[0].textContent = '退出本关');
-      retreats[1] && (retreats[1].textContent = '退出本关');
+      if (retreats[0]) { retreats[0].textContent = '退出到装配'; retreats[0].title = '退出本关并回到装配车间；会消耗本局 1 次意外退出重开机会'; }
+      if (retreats[1]) { retreats[1].textContent = '退出到目录'; retreats[1].title = '退出本关并回到关卡目录；会消耗本局 1 次意外退出重开机会'; }
     } else {
       const retreats = this.autoBar.querySelectorAll<HTMLButtonElement>('.retreat-btn');
       retreats[0] && (retreats[0].textContent = '回装配');

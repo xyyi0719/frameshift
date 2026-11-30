@@ -196,6 +196,7 @@ export class LevelSelectScreen {
     stars = 0,
     claimed: readonly string[] = [],
     expedition: { active: boolean; stageNumber: number; inStage: boolean } | null = null,
+    unlockedStages: readonly number[] = [1],
   ): void {
     this.chickBriefEl.textContent = briefText;
     this.starBarEl.replaceChildren();
@@ -241,14 +242,20 @@ export class LevelSelectScreen {
     this.gridEl.replaceChildren();
 
     for (const item of runtimeDirectory()) {
-      const card = el('div', `level-card ${item.unlocked ? 'unlocked' : 'locked'}`);
+      const available = item.unlocked && unlockedStages.includes(item.number);
+      const card = el('div', `level-card ${available ? 'unlocked' : 'locked'}`);
       const stripe = el('div', 'level-card-stripe');
       stripe.style.background = item.themeColor;
 
       const top = el('div', 'level-card-top');
       const num = el('span', 'level-num', String(item.number).padStart(2, '0'));
       const badgeText = item.number === 1 && stage1Cleared ? '✓ 已通关 · 可重刷' : item.badge;
-      const badge = el('span', `level-badge ${item.unlocked ? 'open' : 'lock'}`, badgeText);
+      const badgeText2 = available
+        ? badgeText
+        : item.number === 1
+          ? item.badge
+          : '未解锁 · 通关上一关';
+      const badge = el('span', `level-badge ${available ? 'open' : 'lock'}`, badgeText2);
       top.append(num, badge);
 
       const name = el('h3', 'level-name', item.name);
@@ -270,11 +277,11 @@ export class LevelSelectScreen {
       const foot = el('div', 'level-card-foot');
       const enterBtn = el(
         'button',
-        item.unlocked ? 'btn primary level-enter-btn' : 'btn ghost level-enter-btn',
-        item.unlocked ? `练习本关 · 第 ${item.number} 关` : '即将开放',
+        available ? 'btn primary level-enter-btn' : 'btn ghost level-enter-btn',
+        available ? `练习本关 · 第 ${item.number} 关` : '未解锁',
       );
       enterBtn.type = 'button';
-      enterBtn.disabled = !item.unlocked;
+      enterBtn.disabled = !available;
       enterBtn.addEventListener('click', () => this.cb.onPracticeLevel(item));
       foot.append(enterBtn);
 
