@@ -12,65 +12,266 @@ import { ARENA_HALF } from '../core/arena';
 import { ChickModel } from './chick';
 import { UndeadModel } from './undead';
 import { getGlowSpriteTexture, outlineMaterial, toonMaterial } from './materials';
-import { REST_POSE, type AttackPose } from './parts';
+import {
+  REST_RIG_POSE,
+  REST_TAIL,
+  REST_WING,
+  type RigPose,
+  type TailPose,
+  type WingPose,
+} from './parts';
 import { COMBO_STEPS, FEATHER, type AttackWeapon } from '../core/arena';
 
-/* ------------------------------ 攻击动画 ------------------------------ */
+/* ------------------------------ 攻击与动作姿态系统 ------------------------------ */
 
-type V3 = readonly [number, number, number];
-const REST: V3 = [0, 0, 0];
-const mirror = (v: V3): V3 => [-v[0], -v[1], -v[2]];
-const lerp3 = (a: V3, b: V3, k: number): V3 => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
 const easeOut = (k: number): number => 1 - (1 - k) ** 3;
 const smooth = (k: number): number => k * k * (3 - 2 * k);
 const clamp01 = (k: number): number => Math.max(0, Math.min(1, k));
+const mix = (a: number, b: number, k: number): number => a + (b - a) * k;
 
-/** 每个招式的三个关键姿态：蓄力（拉开）→ 出手（打出去）→ 收招回位。 */
-interface KeyPoses {
-  cocked: AttackPose;
-  strike: AttackPose;
-  /** 身体：拧腰（弧度，正向 = 向左甩）、下蹲（米）、前倾。 */
-  cockedBody: { yaw: number; crouch: number; lean: number };
-  strikeBody: { yaw: number; crouch: number; lean: number };
+function makeWing(p: Partial<WingPose> = {}): WingPose {
+  return { ...REST_WING, ...p };
 }
 
+function makeTail(p: Partial<TailPose> = {}): TailPose {
+  return { ...REST_TAIL, ...p };
+}
+
+function makePose(p: {
+  wingL?: Partial<WingPose>;
+  wingR?: Partial<WingPose>;
+  tail?: Partial<TailPose>;
+  torsoYaw?: number;
+  headYaw?: number;
+  crouch?: number;
+  lean?: number;
+  roll?: number;
+  stance?: number;
+  tuckLegs?: number;
+}): RigPose {
+  return {
+    wingL: makeWing(p.wingL),
+    wingR: makeWing(p.wingR),
+    tail: makeTail(p.tail),
+    torsoYaw: p.torsoYaw ?? 0,
+    headYaw: p.headYaw ?? 0,
+    crouch: p.crouch ?? 0,
+    lean: p.lean ?? 0,
+    roll: p.roll ?? 0,
+    stance: p.stance ?? 0,
+    tuckLegs: p.tuckLegs ?? 0,
+  };
+}
+
+/** 精确左右镜像：互换左右翼，翻转尾巴水平摆角与躯干扭转，彻底杜绝镜像 Bug。 */
+function mirrorRigPose(p: RigPose): RigPose {
+  return {
+    wingL: { ...p.wingR },
+    wingR: { ...p.wingL },
+    tail: {
+      ...p.tail,
+      baseYaw: -p.tail.baseYaw,
+      midYaw: -p.tail.midYaw,
+      tipYaw: -p.tail.tipYaw,
+    },
+    torsoYaw: -p.torsoYaw,
+    headYaw: -p.headYaw,
+    crouch: p.crouch,
+    lean: p.lean,
+    roll: -p.roll,
+    stance: p.stance,
+    tuckLegs: p.tuckLegs,
+  };
+}
+
+function lerpWing(a: WingPose, b: WingPose, k: number): WingPose {
+  return {
+    sweep: mix(a.sweep, b.sweep, k),
+    lift: mix(a.lift, b.lift, k),
+    twist: mix(a.twist, b.twist, k),
+    outerSweep: mix(a.outerSweep, b.outerSweep, k),
+    outerLift: mix(a.outerLift, b.outerLift, k),
+    scale: mix(a.scale, b.scale, k),
+  };
+}
+
+function lerpTail(a: TailPose, b: TailPose, k: number): TailPose {
+  return {
+    baseYaw: mix(a.baseYaw, b.baseYaw, k),
+    midYaw: mix(a.midYaw, b.midYaw, k),
+    tipYaw: mix(a.tipYaw, b.tipYaw, k),
+    lift: mix(a.lift, b.lift, k),
+    midLift: mix(a.midLift, b.midLift, k),
+    tipLift: mix(a.tipLift, b.tipLift, k),
+    scale: mix(a.scale, b.scale, k),
+  };
+}
+
+function lerpRigPose(a: RigPose, b: RigPose, k: number): RigPose {
+  return {
+    wingL: lerpWing(a.wingL, b.wingL, k),
+    wingR: lerpWing(a.wingR, b.wingR, k),
+    tail: lerpTail(a.tail, b.tail, k),
+    torsoYaw: mix(a.torsoYaw, b.torsoYaw, k),
+    headYaw: mix(a.headYaw, b.headYaw, k),
+    crouch: mix(a.crouch, b.crouch, k),
+    lean: mix(a.lean, b.lean, k),
+    roll: mix(a.roll, b.roll, k),
+    stance: mix(a.stance, b.stance, k),
+    tuckLegs: mix(a.tuckLegs, b.tuckLegs, k),
+  };
+}
+
+/** 奔跑 / 冲刺 / 后空翻的基准姿态。 */
+const RUN_POSE: RigPose = makePose({
+  wingL: { sweep: -28, lift: 6, twist: 4, outerSweep: -18, outerLift: -4 },
+  wingR: { sweep: -28, lift: 6, twist: 4, outerSweep: -18, outerLift: -4 },
+  tail: { lift: 4, midLift: 6, tipLift: 8 },
+  lean: 0.14,
+});
+
+const DASH_POSE: RigPose = makePose({
+  wingL: { sweep: -72, lift: 14, twist: -18, outerSweep: -44, outerLift: 4, scale: 1.08 },
+  wingR: { sweep: -72, lift: 14, twist: -18, outerSweep: -44, outerLift: 4, scale: 1.08 },
+  tail: { baseYaw: 0, midYaw: 0, tipYaw: 0, lift: 2, midLift: 2, tipLift: 4, scale: 1.12 },
+  crouch: 0.16,
+  lean: 0.46,
+  stance: 0.3,
+});
+
+const BACKFLIP_TUCK_POSE: RigPose = makePose({
+  wingL: { sweep: -58, lift: -24, twist: -20, outerSweep: -45, outerLift: -16, scale: 0.96 },
+  wingR: { sweep: -58, lift: -24, twist: -20, outerSweep: -45, outerLift: -16, scale: 0.96 },
+  tail: { lift: -24, midLift: -14, tipLift: -10, scale: 0.95 },
+  crouch: 0.08,
+  lean: -0.15,
+  tuckLegs: 0.95,
+});
+
+const BACKFLIP_FLARE_POSE: RigPose = makePose({
+  wingL: { sweep: -10, lift: 34, twist: 14, outerSweep: 24, outerLift: 14, scale: 1.12 },
+  wingR: { sweep: -10, lift: 34, twist: 14, outerSweep: 24, outerLift: 14, scale: 1.12 },
+  tail: { lift: 16, midLift: 10, tipLift: 8, scale: 1.05 },
+  crouch: 0.12,
+  lean: 0.1,
+  stance: 0.55,
+  tuckLegs: 0,
+});
+
+/** 每个招式的两个核心关键姿态：蓄力（拉开）→ 出手（爆发）。 */
+interface KeyPoses {
+  cocked: RigPose;
+  strike: RigPose;
+}
+
+const WING_L_KEY: KeyPoses = {
+  // 左翼扇：左翼大幅后拉抬高 + 外翼折蓄力，身体右拧但头紧盯目标；出手时左翼猛向前内方甩开（外翼鞭打展开），躯干向左甩
+  cocked: makePose({
+    wingL: { sweep: -58, lift: 36, twist: -22, outerSweep: -38, outerLift: 18, scale: 1.12 },
+    wingR: { sweep: -30, lift: -16, twist: 10, outerSweep: -20, outerLift: -8, scale: 1.0 },
+    tail: { baseYaw: -22, midYaw: -16, tipYaw: -12, lift: 6, midLift: 6, tipLift: 8 },
+    torsoYaw: -0.44,
+    headYaw: 0.4,
+    crouch: 0.06,
+    lean: -0.06,
+    roll: 0.08,
+    stance: 0.35,
+  }),
+  strike: makePose({
+    wingL: { sweep: 84, lift: -10, twist: 26, outerSweep: 42, outerLift: -6, scale: 1.42 },
+    wingR: { sweep: -44, lift: 10, twist: -10, outerSweep: -26, outerLift: 4, scale: 1.0 },
+    tail: { baseYaw: 28, midYaw: 20, tipYaw: 16, lift: 2, midLift: 4, tipLift: 6 },
+    torsoYaw: 0.62,
+    headYaw: -0.52,
+    crouch: 0.03,
+    lean: 0.24,
+    roll: -0.1,
+    stance: 0.45,
+  }),
+};
+
 const KEY: Record<AttackWeapon | 'feather', KeyPoses> = {
-  // 左翼扇：左翼抬高向外后拉，身体右拧；出手时左翼向前内方猛扇过去（翅膀瞬间放大），身体向左甩
-  wingL: {
-    cocked: { wingL: [-70, 75, 0], wingR: [15, -10, 0], tail: REST, wingLScale: 1.15 },
-    strike: { wingL: [30, -115, 0], wingR: [-12, 18, 0], tail: [-10, 0, 0], wingLScale: 1.4 },
-    cockedBody: { yaw: -0.3, crouch: 0.04, lean: -0.05 },
-    strikeBody: { yaw: 0.45, crouch: 0, lean: 0.25 },
-  },
-  // 右翼扇：镜像
+  wingL: WING_L_KEY,
+  // 右翼扇：严格镜像左翼扇
   wingR: {
-    cocked: { wingL: [15, -10, 0], wingR: [-70, 75, 0], tail: REST, wingRScale: 1.15 },
-    strike: { wingL: [-12, 18, 0], wingR: [30, -115, 0], tail: [-10, 0, 0], wingRScale: 1.4 },
-    cockedBody: { yaw: 0.3, crouch: 0.04, lean: -0.05 },
-    strikeBody: { yaw: -0.45, crouch: 0, lean: 0.25 },
+    cocked: mirrorRigPose(WING_L_KEY.cocked),
+    strike: mirrorRigPose(WING_L_KEY.strike),
   },
-  // 尾横扫：下蹲压低重心，尾巴压平甩到一侧蓄力，再贴着地面扫到另一侧（角度不跨过身体），腰跟着拧
+  // 尾横扫：真屈膝沉胯，低位三段尾羽贴地右蓄左甩（外展大弧绝不卷进胸口，也绝不跨背！）
   tail: {
-    cocked: { wingL: [20, 0, 0], wingR: [20, 0, 0], tail: [95, 72, 0] },
-    strike: { wingL: [-15, 0, 0], wingR: [-15, 0, 0], tail: [108, -48, 0] },
-    cockedBody: { yaw: -0.55, crouch: 0.16, lean: 0.12 },
-    strikeBody: { yaw: 0.42, crouch: 0.05, lean: 0.2 },
+    cocked: makePose({
+      wingL: { sweep: -18, lift: 26, twist: 8, outerSweep: -12, outerLift: 10, scale: 1.04 },
+      wingR: { sweep: -28, lift: 18, twist: 6, outerSweep: -18, outerLift: 6, scale: 1.0 },
+      tail: { baseYaw: 66, midYaw: 26, tipYaw: 20, lift: -10, midLift: -4, tipLift: -2, scale: 1.15 },
+      torsoYaw: -0.58,
+      headYaw: 0.5,
+      crouch: 0.18,
+      lean: 0.14,
+      roll: 0.1,
+      stance: 0.85,
+    }),
+    strike: makePose({
+      wingL: { sweep: -36, lift: 18, twist: -8, outerSweep: 12, outerLift: 8, scale: 1.04 },
+      wingR: { sweep: -24, lift: 22, twist: -6, outerSweep: 14, outerLift: 10, scale: 1.04 },
+      tail: { baseYaw: -68, midYaw: -26, tipYaw: -20, lift: -12, midLift: -2, tipLift: 4, scale: 1.38 },
+      torsoYaw: 0.62,
+      headYaw: -0.52,
+      crouch: 0.11,
+      lean: 0.22,
+      roll: -0.1,
+      stance: 0.78,
+    }),
   },
-  // 回旋尾扫：蹲一下起跳，尾巴甩平画一整圈
+  // 回旋尾扫：深蹲起跳，双翼大展控平衡，低位长尾水平拉直画满 360° 全周
   tailSpin: {
-    cocked: { wingL: [30, 0, 0], wingR: [30, 0, 0], tail: [80, 55, 0] },
-    strike: { wingL: [-10, 0, 0], wingR: [-10, 0, 0], tail: [100, 0, 0] },
-    cockedBody: { yaw: -0.35, crouch: 0.2, lean: 0.1 },
-    strikeBody: { yaw: 0, crouch: 0, lean: 0.05 },
+    cocked: makePose({
+      wingL: { sweep: -42, lift: -18, twist: -14, outerSweep: -34, outerLift: -12, scale: 1.0 },
+      wingR: { sweep: -42, lift: -18, twist: -14, outerSweep: -34, outerLift: -12, scale: 1.0 },
+      tail: { baseYaw: 64, midYaw: 26, tipYaw: 20, lift: -10, midLift: -4, tipLift: 0, scale: 1.15 },
+      torsoYaw: -0.45,
+      headYaw: 0.4,
+      crouch: 0.24,
+      lean: 0.16,
+      stance: 1.0,
+    }),
+    strike: makePose({
+      wingL: { sweep: -6, lift: 26, twist: 14, outerSweep: 24, outerLift: 12, scale: 1.22 },
+      wingR: { sweep: -6, lift: 26, twist: 14, outerSweep: 24, outerLift: 12, scale: 1.22 },
+      tail: { baseYaw: -26, midYaw: -20, tipYaw: -16, lift: -8, midLift: 0, tipLift: 4, scale: 1.44 },
+      torsoYaw: 0,
+      headYaw: 0,
+      crouch: 0,
+      lean: 0.06,
+      stance: 0.3,
+      tuckLegs: 0.35,
+    }),
   },
-  // 羽毛弹：双翼向后一收，再向前一抖拍出去，身体先后仰再前送
+  // 羽毛弹：双翼大幅后拉扩胸蓄力 → 暴力前拍合拢（清晰 V 形展拍不交叠！）
   feather: {
-    cocked: { wingL: [70, 45, 0], wingR: mirror([70, 45, 0] as V3), tail: [-15, 0, 0], wingLScale: 1.15, wingRScale: 1.15 },
-    strike: { wingL: [-60, -70, 0], wingR: mirror([-60, -70, 0] as V3), tail: [10, 0, 0], wingLScale: 1.35, wingRScale: 1.35 },
-    cockedBody: { yaw: 0, crouch: 0.02, lean: -0.2 },
-    strikeBody: { yaw: 0, crouch: 0, lean: 0.3 },
+    cocked: makePose({
+      wingL: { sweep: -74, lift: 36, twist: -22, outerSweep: -34, outerLift: 18, scale: 1.18 },
+      wingR: { sweep: -74, lift: 36, twist: -22, outerSweep: -34, outerLift: 18, scale: 1.18 },
+      tail: { lift: -12, midLift: -6, tipLift: -4, scale: 1.0 },
+      torsoYaw: 0,
+      headYaw: 0,
+      crouch: 0.07,
+      lean: -0.22,
+      stance: 0.42,
+    }),
+    strike: makePose({
+      wingL: { sweep: 56, lift: 2, twist: 22, outerSweep: 22, outerLift: -4, scale: 1.38 },
+      wingR: { sweep: 56, lift: 2, twist: 22, outerSweep: 22, outerLift: -4, scale: 1.38 },
+      tail: { lift: 18, midLift: 14, tipLift: 12, scale: 1.08 },
+      torsoYaw: 0,
+      headYaw: 0,
+      crouch: 0.02,
+      lean: 0.28,
+      stance: 0.56,
+    }),
   },
 };
+
+export type DebugPoseKind = AttackWeapon | 'feather' | 'idle' | 'run' | 'backflip' | 'dash';
 
 export interface RenderStats {
   fps: number;
@@ -255,24 +456,6 @@ function flatRing(inner: number, outer: number, seg = 32, start = 0, length = Ma
   return mesh;
 }
 
-function lerpPose(a: AttackPose, b: AttackPose, k: number): AttackPose {
-  const sa = a.wingLScale ?? 1;
-  const sb = b.wingLScale ?? 1;
-  const ra = a.wingRScale ?? 1;
-  const rb = b.wingRScale ?? 1;
-  return {
-    wingL: lerp3(a.wingL, b.wingL, k),
-    wingR: lerp3(a.wingR, b.wingR, k),
-    tail: lerp3(a.tail, b.tail, k),
-    wingLScale: sa + (sb - sa) * k,
-    wingRScale: ra + (rb - ra) * k,
-  };
-}
-
-function lerpBody(a: { yaw: number; crouch: number; lean: number }, b: { yaw: number; crouch: number; lean: number }, k: number): { yaw: number; crouch: number; lean: number } {
-  return { yaw: a.yaw + (b.yaw - a.yaw) * k, crouch: a.crouch + (b.crouch - a.crouch) * k, lean: a.lean + (b.lean - a.lean) * k };
-}
-
 export class ArenaScene {
   readonly scene = new THREE.Scene();
   readonly camera: THREE.PerspectiveCamera;
@@ -293,14 +476,15 @@ export class ArenaScene {
   private readonly alertTex: THREE.CanvasTexture;
   private readonly fxGroup = new THREE.Group();
   private readonly tmp = new THREE.Vector3();
-  // 攻击动画的当前姿态（逐帧向目标姿态过渡）
-  private poseCur: AttackPose = { wingL: [0, 0, 0], wingR: [0, 0, 0], tail: [0, 0, 0] };
-  private bodyCur = { yaw: 0, crouch: 0, lean: 0 };
-  private readonly twistQ = new THREE.Quaternion();
-  /** 开发调试：强制显示某个招式某个阶段某个进度的姿态。 */
-  debugPose: { weapon: AttackWeapon | 'feather'; phase: 'windup' | 'active' | 'recover'; k: number } | null = null;
+  /** 落地缓冲计时器（后空翻 / 旋风斩落地时的丝滑缓冲下蹲）。 */
+  private landTimer = 0;
+  private wasBackflip = false;
+  /** 开发调试：强制显示某个招式 / 闪避 / 奔跑的关键姿态。 */
+  debugPose: { weapon: DebugPoseKind; phase: 'windup' | 'active' | 'recover'; k: number } | null = null;
   /** 开发调试：相机距离倍率（<1 拉近）。 */
   debugZoom = 1;
+  /** 开发调试：固定小鸡朝向角（弧度），便于 360° 放大检视模型。 */
+  debugYaw: number | null = null;
   private readonly feathers: { mesh: THREE.Mesh; glow: THREE.Sprite }[] = [];
   private readonly flipAxis = new THREE.Vector3();
   private readonly flipQ = new THREE.Quaternion();
@@ -608,6 +792,11 @@ export class ArenaScene {
     this.player.setCreature(creature);
   }
 
+  /** 切换拼装零件覆盖显示（用于验证骨骼插槽挂载，默认展示坤哥战鸡主造型）。 */
+  setPartOverlay(enabled: boolean): void {
+    this.player.setPartOverlay(enabled);
+  }
+
   /** 点地移动标记。 */
   setMoveTarget(t: { x: number; z: number } | null): void {
     this.moveTarget = t;
@@ -678,117 +867,182 @@ export class ArenaScene {
 
     let hop = 0;
     let lunge = 0;
-    let lean = 0;
-    // ---- 闪避动作 ----
-    if (p.dodge) {
-      const k = 1 - p.dodge.ticks / p.dodge.total;
+    const basePose: RigPose = p.moving ? RUN_POSE : REST_RIG_POSE;
+    let poseTarget: RigPose = basePose;
+    const dbg = this.debugPose;
+
+    if (this.landTimer > 0) this.landTimer = Math.max(0, this.landTimer - dt);
+
+    if (dbg) {
+      // 调试定格模式：支持检视所有招式、奔跑、冲刺、后空翻关键帧（W-011）
+      this.spin = -1;
+      const k = clamp01(dbg.k);
+      if (dbg.weapon === 'idle') {
+        poseTarget = REST_RIG_POSE;
+        this.playerPivot.quaternion.copy(this.identityQ);
+      } else if (dbg.weapon === 'run') {
+        poseTarget = RUN_POSE;
+        this.playerPivot.quaternion.copy(this.identityQ);
+      } else if (dbg.weapon === 'dash') {
+        poseTarget = DASH_POSE;
+        lunge = 0.14;
+        this.playerPivot.quaternion.copy(this.identityQ);
+      } else if (dbg.weapon === 'backflip') {
+        const e = easeInOutCubic(k);
+        const yaw = this.debugYaw ?? Math.atan2(-p.fz, p.fx);
+        const bdx = -Math.cos(yaw);
+        const bdz = Math.sin(yaw);
+        this.flipAxis.set(-bdz, 0, bdx);
+        this.flipQ.setFromAxisAngle(this.flipAxis, Math.PI * 2 * e);
+        this.playerPivot.quaternion.copy(this.flipQ);
+        hop = Math.sin(Math.PI * k) * 1.25;
+        poseTarget = k < 0.78
+          ? BACKFLIP_TUCK_POSE
+          : lerpRigPose(BACKFLIP_TUCK_POSE, BACKFLIP_FLARE_POSE, smooth((k - 0.78) / 0.22));
+      } else {
+        const kp = KEY[dbg.weapon];
+        if (dbg.phase === 'windup') {
+          poseTarget = lerpRigPose(REST_RIG_POSE, kp.cocked, easeOut(k));
+        } else if (dbg.phase === 'active') {
+          poseTarget = lerpRigPose(kp.cocked, kp.strike, easeOut(k));
+        } else {
+          poseTarget = lerpRigPose(kp.strike, REST_RIG_POSE, smooth(k));
+        }
+        if (dbg.weapon === 'tailSpin' && dbg.phase === 'active') {
+          this.playerPivot.quaternion.setFromAxisAngle(UP_AXIS, easeInOutCubic(k) * Math.PI * 2);
+          hop = Math.sin(Math.PI * k) * 0.24;
+        } else {
+          this.playerPivot.quaternion.copy(this.identityQ);
+        }
+      }
+      this.player.setLunge(lunge);
+      this.player.setLean(0);
+      this.player.snapRigPose(poseTarget);
+    } else if (p.dodge) {
+      // ---- 闪避动作（优先于一切攻击，取消残余旋风避免四元数抢占） ----
+      this.spin = -1;
+      const k = clamp01(1 - p.dodge.ticks / Math.max(1, p.dodge.total));
       if (p.dodge.kind === 'backflip') {
-        // 绕身体侧轴向后翻一整圈，带一个起跳
+        this.wasBackflip = true;
         const e = easeInOutCubic(k);
         this.flipAxis.set(-p.dodge.dz, 0, p.dodge.dx);
         this.flipQ.setFromAxisAngle(this.flipAxis, Math.PI * 2 * e);
         this.playerPivot.quaternion.copy(this.flipQ);
-        hop = Math.sin(Math.PI * k) * 1.1;
-        lean = 0;
-        lunge = 0;
+        hop = Math.sin(Math.PI * k) * 1.22;
+        if (k < 0.16) {
+          poseTarget = lerpRigPose(basePose, BACKFLIP_TUCK_POSE, easeOut(k / 0.16));
+        } else if (k < 0.78) {
+          poseTarget = BACKFLIP_TUCK_POSE;
+        } else {
+          poseTarget = lerpRigPose(BACKFLIP_TUCK_POSE, BACKFLIP_FLARE_POSE, smooth((k - 0.78) / 0.22));
+        }
       } else {
-        // 冲刺：低姿态前倾 + 青色残影拖尾
-        this.playerPivot.quaternion.copy(this.identityQ);
-        lean = 0.55;
-        lunge = 0.2;
-        this.burst(p.x + (Math.random() - 0.5) * 0.4, 0.5 + Math.random() * 0.6, p.z + (Math.random() - 0.5) * 0.4, 2, 0x7fe9ff, 0.6, 0, 0.9);
+        // 冲刺：真正生效的低姿前倾 + 双翼后掠贴身如箭 + 青色残影，收尾平滑回正
+        this.wasBackflip = false;
+        this.playerPivot.quaternion.slerp(this.identityQ, Math.min(1, dt * 20));
+        poseTarget = k < 0.78
+          ? lerpRigPose(basePose, DASH_POSE, easeOut(Math.min(1, k / 0.18)))
+          : lerpRigPose(DASH_POSE, basePose, smooth((k - 0.78) / 0.22));
+        lunge = 0.16 * (1 - k * 0.55);
+        this.burst(p.x + (Math.random() - 0.5) * 0.4, 0.55 + Math.random() * 0.55, p.z + (Math.random() - 0.5) * 0.4, 2, 0x7fe9ff, 0.6, 0, 0.9);
       }
     } else {
-      this.playerPivot.quaternion.copy(this.identityQ);
-    }
-    // ---- 攻击姿态：按招式 / 阶段 / 进度取目标姿态，逐帧平滑过渡 ----
-    const bodyTarget = { yaw: 0, crouch: 0, lean: p.moving ? 0.13 : 0 };
-    let poseTarget: AttackPose = { wingL: [0, 0, 0], wingR: [0, 0, 0], tail: [0, 0, 0] };
-    let lungeTarget = 0;
-    const dbg = this.debugPose;
-    const weapon: AttackWeapon | 'feather' | null = dbg
-      ? dbg.weapon
-      : p.combo >= 0
+      // 后空翻落地当帧：触发柔和落地缓冲下蹲（消除落地→普攻/走位的硬切感）
+      if (this.wasBackflip) {
+        this.wasBackflip = false;
+        this.landTimer = 0.18;
+      }
+
+      const weapon: AttackWeapon | 'feather' | null = p.combo >= 0
         ? COMBO_STEPS[p.combo].weapon
         : p.ranged > 0 || p.rangedRecover > 0
           ? 'feather'
           : null;
-    if (weapon) {
-      const kp = KEY[weapon];
-      let phase: 'windup' | 'active' | 'recover' = 'windup';
-      let k = 0;
-      if (dbg) {
-        phase = dbg.phase;
-        k = dbg.k;
-      } else if (weapon === 'feather') {
-        if (p.ranged > 0) {
-          phase = 'windup';
-          k = 1 - p.ranged / FEATHER.windup;
+
+      if (weapon) {
+        const kp = KEY[weapon];
+        let phase: 'windup' | 'active' | 'recover' = 'windup';
+        let k = 0;
+        if (weapon === 'feather') {
+          if (p.ranged > 0) {
+            phase = 'windup';
+            k = 1 - p.ranged / FEATHER.windup;
+          } else {
+            // 修复跳过 active 帧的问题：收招前 32% 作为双翼前拍峰值阶段，后 68% 平滑回位
+            const r = clamp01(1 - p.rangedRecover / Math.max(1, FEATHER.recover));
+            if (r < 0.32) {
+              phase = 'active';
+              k = r / 0.32;
+            } else {
+              phase = 'recover';
+              k = (r - 0.32) / 0.68;
+            }
+          }
         } else {
-          phase = 'recover';
-          k = 1 - p.rangedRecover / FEATHER.recover;
+          const step = COMBO_STEPS[p.combo];
+          const ph: 'windup' | 'active' | 'recover' = p.phase === 'active' || p.phase === 'recover' ? p.phase : 'windup';
+          phase = ph;
+          k = 1 - p.phaseTicks / Math.max(1, step[ph]);
+        }
+        k = clamp01(k);
+        if (phase === 'windup') {
+          poseTarget = lerpRigPose(basePose, kp.cocked, easeOut(k));
+          lunge = -0.04 * easeOut(k);
+        } else if (phase === 'active') {
+          poseTarget = lerpRigPose(kp.cocked, kp.strike, easeOut(k));
+          lunge = 0.07 * easeOut(k) - 0.04 * (1 - k);
+        } else {
+          poseTarget = lerpRigPose(kp.strike, basePose, smooth(k));
+          lunge = 0.03 * (1 - smooth(k));
+        }
+      }
+
+      // 旋风尾扫：丝滑跃起 360° 旋转，落地自带轻微缓冲；若被点地移动打断则平滑回正
+      if (this.spin >= 0) {
+        if (p.combo < 0 && this.spin < 0.85) {
+          this.spin = -1;
+          this.playerPivot.quaternion.slerp(this.identityQ, Math.min(1, dt * 18));
+        } else {
+          this.spin = Math.min(1, this.spin + dt / 0.34);
+          const sk = easeInOutCubic(this.spin);
+          this.playerPivot.quaternion.setFromAxisAngle(UP_AXIS, sk * Math.PI * 2);
+          hop = Math.sin(Math.PI * this.spin) * 0.24;
+          if (this.spin >= 1) {
+            this.spin = -1;
+            this.landTimer = 0.14;
+            this.playerPivot.quaternion.copy(this.identityQ);
+          }
         }
       } else {
-        const step = COMBO_STEPS[p.combo];
-        const ph: 'windup' | 'active' | 'recover' = p.phase === 'active' || p.phase === 'recover' ? p.phase : 'windup';
-        phase = ph;
-        k = 1 - p.phaseTicks / Math.max(1, step[ph]);
-      }
-      k = clamp01(k);
-      if (phase === 'windup') {
-        poseTarget = lerpPose(REST_POSE, kp.cocked, easeOut(k));
-        Object.assign(bodyTarget, lerpBody({ yaw: 0, crouch: 0, lean: bodyTarget.lean }, kp.cockedBody, easeOut(k)));
-        lungeTarget = -0.05 * easeOut(k);
-      } else if (phase === 'active') {
-        poseTarget = lerpPose(kp.cocked, kp.strike, easeOut(k));
-        Object.assign(bodyTarget, lerpBody(kp.cockedBody, kp.strikeBody, easeOut(k)));
-        lungeTarget = 0.08 * easeOut(k) - 0.06 * (1 - k);
-      } else {
-        poseTarget = lerpPose(kp.strike, REST_POSE, smooth(k));
-        Object.assign(bodyTarget, lerpBody(kp.strikeBody, { yaw: 0, crouch: 0, lean: bodyTarget.lean }, smooth(k)));
-        lungeTarget = 0.04 * (1 - smooth(k));
-      }
-    }
-    // 逐帧过渡：翅膀快、身体稍慢 → 动作连贯不跳
-    const kw = Math.min(1, dt * 34);
-    const kb = Math.min(1, dt * 20);
-    this.poseCur = lerpPose(this.poseCur, poseTarget, kw);
-    this.bodyCur.yaw += (bodyTarget.yaw - this.bodyCur.yaw) * kb;
-    this.bodyCur.crouch += (bodyTarget.crouch - this.bodyCur.crouch) * kb;
-    this.bodyCur.lean += (bodyTarget.lean - this.bodyCur.lean) * kb;
-    lean = this.bodyCur.lean;
-    lunge = lungeTarget;
-    this.player.setAttackPose(this.poseCur);
-    if (p.invuln > 8) lean = -0.28; // 刚受击后仰
-    // 旋风斩：先加速后减速转一圈，并带一个小跳
-    if (this.spin >= 0) {
-      this.spin = Math.min(1, this.spin + dt / 0.34);
-      const k = easeInOutCubic(this.spin);
-      this.playerPivot.quaternion.setFromAxisAngle(UP_AXIS, k * Math.PI * 2);
-      hop = Math.sin(Math.PI * this.spin) * 0.18;
-      if (this.spin >= 1) {
-        this.spin = -1;
-        this.playerPivot.quaternion.copy(this.identityQ);
+        this.playerPivot.quaternion.slerp(this.identityQ, Math.min(1, dt * 18));
       }
     }
 
-    // 拧腰：在朝向之上再转一个角度（闪避 / 旋风时由它们的四元数接管）
-    if (!p.dodge && this.spin < 0) {
-      if (Math.abs(this.bodyCur.yaw) > 1e-3) {
-        this.twistQ.setFromAxisAngle(UP_AXIS, this.bodyCur.yaw);
-        this.playerPivot.quaternion.copy(this.twistQ);
-      } else {
-        this.playerPivot.quaternion.copy(this.identityQ);
-      }
+    // 落地缓冲下蹲 + 受击后仰（叠加在目标骨骼姿态上，不破坏连续性）
+    if (!dbg && (this.landTimer > 0 || p.invuln > 8)) {
+      const landDip = this.landTimer > 0 ? Math.sin((this.landTimer / 0.18) * Math.PI) * 0.1 : 0;
+      const hurtLean = p.invuln > 8 ? -0.26 : 0;
+      poseTarget = {
+        ...poseTarget,
+        crouch: Math.min(0.26, poseTarget.crouch + landDip),
+        lean: poseTarget.lean + hurtLean,
+      };
     }
-    this.playerPivot.position.y = -this.bodyCur.crouch;
-    this.playerPivot.scale.set(1 + this.bodyCur.crouch * 0.6, 1 - this.bodyCur.crouch * 1.2, 1 + this.bodyCur.crouch * 0.6);
+
+    // 真下蹲与拧腰均已由 ChickModel 内部骨骼驱动，playerPivot 不再压扁或下沉穿地
+    this.playerPivot.position.y = 0;
+    this.playerPivot.scale.set(1, 1, 1);
 
     this.player.setWorld(this.playerVis.x, hop, this.playerVis.z);
-    this.player.setHeading(p.fx, p.fz);
-    this.player.setMoving(p.moving);
-    this.player.setLunge(lunge);
-    this.player.setLean(lean);
+    if (this.debugYaw !== null) this.player.snapHeading(this.debugYaw);
+    else this.player.setHeading(p.fx, p.fz);
+    const speedRatio = Math.hypot(p.dx, p.dz) / Math.max(1, p.speed);
+    this.player.setMoving(dbg ? dbg.weapon === 'run' || dbg.weapon === 'dash' : p.moving, dbg ? 1 : speedRatio);
+    if (!dbg) {
+      this.player.setLunge(lunge);
+      this.player.setLean(0);
+      this.player.setRigPose(poseTarget);
+    }
     this.player.root.visible = !(p.invuln > 0 && Math.floor(now * 18) % 2 === 0);
     this.player.update(dt, now, true);
     this.torch.position.set(p.x, 3.4, p.z + 1.2);
@@ -886,11 +1140,11 @@ export class ArenaScene {
         return 0;
       }
       case 'feather': {
-        // 从两翼尖拍出：翼侧火花
-        const lx = -ev.dz * 0.9;
-        const lz = ev.dx * 0.9;
-        this.burst(ev.x + lx, 1.3, ev.z + lz, 4, 0xdff6ff, 3, 0.6, 0.4);
-        this.burst(ev.x - lx, 1.3, ev.z - lz, 4, 0xdff6ff, 3, 0.6, 0.4);
+        // 从两翼尖拍出：白金羽翼侧火花
+        const lx = -ev.dz * 1.1;
+        const lz = ev.dx * 1.1;
+        this.burst(ev.x + lx, 1.18, ev.z + lz, 5, 0xfff0b0, 3.2, 0.6, 0.45);
+        this.burst(ev.x - lx, 1.18, ev.z - lz, 5, 0xdff6ff, 3.2, 0.6, 0.45);
         this.addShake(0.06);
         return 0.02;
       }
@@ -952,20 +1206,20 @@ export class ArenaScene {
     let spinDir = 9;
     switch (weapon) {
       case 'wingL':
-        off = -0.55;
-        h = 1.25;
-        color = 0xbfe8ff;
+        off = -0.62;
+        h = 1.16;
+        color = 0xffe48a;
         spinDir = -9;
         break;
       case 'wingR':
-        off = 0.55;
-        h = 1.25;
+        off = 0.62;
+        h = 1.16;
         color = 0xbfe8ff;
         spinDir = 9;
         break;
       case 'tail':
         off = 0;
-        h = 0.45;
+        h = 0.48;
         color = 0xffc24a;
         spinDir = -12;
         break;
@@ -977,8 +1231,8 @@ export class ArenaScene {
     s.mats[1].color.set(color);
     s.life = weapon === 'tail' ? 0.22 : 0.16;
     s.maxLife = s.life;
-    s.to = weapon === 'tail' ? 1.6 : 1.15;
-    g.scale.setScalar(weapon === 'tail' ? 1.25 : 0.9);
+    s.to = weapon === 'tail' ? 1.68 : 1.28;
+    g.scale.setScalar(weapon === 'tail' ? 1.32 : 1.0);
     g.visible = true;
   }
 
