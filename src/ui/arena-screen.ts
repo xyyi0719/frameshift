@@ -10,6 +10,7 @@ import {
   ARENA_TICK_RATE,
   ARENA_WAVES,
   COMBO_STEPS,
+  DODGE_COOLDOWN,
   IDLE_INPUT,
   arenaCreature,
   arenaSummary,
@@ -47,6 +48,9 @@ export class ArenaScreen {
   private readonly waveText: HTMLElement;
   private readonly leftText: HTMLElement;
   private readonly killText: HTMLElement;
+  private readonly pauseBtn: HTMLButtonElement;
+  private readonly dashBtn: HTMLButtonElement;
+  private readonly dashCdFill: HTMLElement;
   private readonly comboText: HTMLElement;
   private readonly comboBar: HTMLElement;
   private readonly dmgLayer: HTMLElement;
@@ -54,9 +58,12 @@ export class ArenaScreen {
   private readonly overlay: HTMLElement;
   private readonly hurtFlash: HTMLElement;
   private target: { x: number; z: number } | null = null;
-  private pointerDown = false;
+  /** 当前正在控制移动的指针 ID（防止移动端多指误触或按按钮时打断拖动转向）。 */
+  private activePointerId: number | null = null;
   /** 新的一次点击 / 按键（只给下一个模拟步用一次）。 */
   private pulse: { x: number; z: number } | null = null;
+  /** 移动端触控冲刺按钮请求（只给下一个模拟步用一次）。 */
+  private dashQueued = false;
 
   private readonly keys = new Set<string>();
   private accumulator = 0;
@@ -95,16 +102,41 @@ export class ArenaScreen {
     plate.append(hpRow, this.comboBar);
     this.hud.append(plate);
 
+    const rightWrap = el('div', 'hud-right-wrap');
     const wavePlate = el('div', 'hud-plate hud-right');
     this.waveText = el('div', 'wave-text', '');
     this.leftText = el('div', 'sub-text', '');
     wavePlate.append(this.waveText, this.leftText);
-    this.hud.append(wavePlate);
 
+    const subRow = el('div', 'hud-sub-row');
     this.killText = el('div', 'kill-counter', '击杀 0');
-    this.hud.append(this.killText);
+    this.pauseBtn = el('button', 'hud-pause-btn', '⏸') as HTMLButtonElement;
+    this.pauseBtn.type = 'button';
+    this.pauseBtn.setAttribute('aria-label', '暂停');
+    this.pauseBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    this.pauseBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      this.togglePause();
+    });
+    subRow.append(this.killText, this.pauseBtn);
+    rightWrap.append(wavePlate, subRow);
+    this.hud.append(rightWrap);
+
     this.comboText = el('div', 'combo-counter', '');
     this.hud.append(this.comboText);
+
+    // 移动端触控操作区：右下角固定「冲刺」按钮（与双击冲刺并存，防触屏双击误触）
+    const mobileActions = el('div', 'mobile-actions');
+    this.dashBtn = el('button', 'touch-dash-btn') as HTMLButtonElement;
+    this.dashBtn.type = 'button';
+    this.dashBtn.setAttribute('aria-label', '冲刺闪避');
+    this.dashCdFill = el('span', 'dash-cd-fill');
+    const dashLabel = el('span', 'dash-label', '冲刺');
+    this.dashBtn.append(this.dashCdFill, dashLabel);
+    this.dashBtn.addEventListener('pointerdown', this.onDashPointerDown);
+    mobileActions.append(this.dashBtn);
+    this.hud.append(mobileActions);
+
     this.el.append(this.hud);
 
     const hint = el('div', 'control-hint', '点击移动（随时打断攻击）· 战斗中往身后点 = 后空翻 · 同方向连点两下 = 冲刺 · P 暂停 · R 重开');
@@ -134,14 +166,27 @@ export class ArenaScreen {
 
   /* ------------------------------ 遮罩 ------------------------------ */
 
+  private isTouchLike(): boolean {
+    return (
+      window.matchMedia('(pointer: coarse)').matches ||
+      navigator.maxTouchPoints > 0 ||
+      window.innerWidth <= 768 ||
+      window.innerHeight <= 480
+    );
+  }
+
   private showTitle(): void {
     this.overlay.replaceChildren();
     const card = el('div', 'overlay-card');
+    const touch = this.isTouchLike();
+    const controlsText = touch
+      ? '点地走位 / 按住拖动转向（随时打断攻击）· 交战中点身后 = 后空翻 · 同方向双击或点右下角「冲刺」= 无敌冲刺'
+      : '点一下地图就走过去（随时打断攻击）· 交战中往身后点 = 后空翻 · 同方向连点两下 = 冲刺闪避';
     card.append(
       el('div', 'eyebrow', 'ARENA SLICE · 俯视割草战斗场景'),
       el('h1', '', '拼装小鸡'),
-      el('p', 'lead', '你只管走位，小鸡自己会啄、会砍、会甩尾巴。清空三波小怪就赢。'),
-      el('p', 'controls', '点一下地图就走过去（随时打断攻击）· 交战中往身后点 = 后空翻 · 同方向连点两下 = 冲刺闪避'),
+      el('p', 'lead', '你只管走位，小鸡自己会扇翅膀、射羽毛、甩尾巴。清空三波小怪就赢。'),
+      el('p', 'controls', controlsText),
     );
     const btn = el('button', 'btn primary big', '开始战斗');
     btn.type = 'button';
@@ -174,11 +219,19 @@ export class ArenaScreen {
   private showPause(): void {
     this.overlay.replaceChildren();
     const card = el('div', 'overlay-card');
-    card.append(el('h1', '', '已暂停'), el('p', 'lead', '按 P 或点击继续'));
+    card.append(
+      el('h1', '', '已暂停'),
+      el('p', 'lead', this.isTouchLike() ? '点击下方按钮继续或重开' : '按 P 或点击继续'),
+    );
+    const row = el('div', 'overlay-actions');
     const btn = el('button', 'btn primary big', '继续');
     btn.type = 'button';
     btn.addEventListener('click', () => this.togglePause());
-    card.append(btn);
+    const restart = el('button', 'btn primary', '重开');
+    restart.type = 'button';
+    restart.addEventListener('click', () => this.start());
+    row.append(btn, restart);
+    card.append(row);
     this.overlay.append(card);
     this.overlay.hidden = false;
   }
@@ -190,6 +243,8 @@ export class ArenaScreen {
     this.hitStop = 0;
     this.accumulator = 0;
     this.comboHits = 0;
+    this.activePointerId = null;
+    this.dashQueued = false;
     this.prevPos.px = 0;
     this.prevPos.pz = 0;
     this.prevPos.enemies.clear();
@@ -206,6 +261,7 @@ export class ArenaScreen {
     if (!this.started) return;
     if (this.state.phase === 'won' || this.state.phase === 'lost') return;
     this.paused = !this.paused;
+    this.activePointerId = null;
     if (this.paused) this.showPause();
     else {
       this.overlay.hidden = true;
@@ -220,14 +276,29 @@ export class ArenaScreen {
   /* ------------------------------ 输入 ------------------------------ */
 
   private bindInput(): void {
+    const canvas = this.scene.renderer.domElement;
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
-    this.scene.renderer.domElement.addEventListener('pointerdown', this.onPointerDown);
+    canvas.addEventListener('pointerdown', this.onPointerDown);
+    canvas.addEventListener('contextmenu', this.preventNative);
+    canvas.addEventListener('gesturestart', this.preventNative);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('pointercancel', this.onPointerUp);
   }
+
+  private preventNative = (ev: Event): void => {
+    ev.preventDefault();
+  };
+
+  /** 移动端触控右下角「冲刺」按钮：不打断另一只手指的拖动转向。 */
+  private onDashPointerDown = (ev: PointerEvent): void => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (!this.running) return;
+    this.dashQueued = true;
+  };
 
 
   private onKeyDown = (ev: KeyboardEvent): void => {
@@ -266,7 +337,8 @@ export class ArenaScreen {
 
   private onBlur = (): void => {
     this.keys.clear();
-    this.pointerDown = false;
+    this.activePointerId = null;
+    this.dashQueued = false;
   };
 
   private groundAt(ev: PointerEvent): { x: number; z: number } | null {
@@ -276,20 +348,23 @@ export class ArenaScreen {
     return out;
   }
 
-  /** 点一下 / 按住：把目标点设到地图上对应位置。 */
+  /** 点一下 / 按住：把目标点设到地图上对应位置（按 pointerId 隔离多指，防误触）。 */
   private onPointerDown = (ev: PointerEvent): void => {
     if (!this.running) return;
+    if (ev.button !== 0 && ev.pointerType === 'mouse') return;
+    if (this.activePointerId !== null && this.activePointerId !== ev.pointerId) return;
     ev.preventDefault();
     const pt = this.groundAt(ev);
     if (!pt) return;
-    this.pointerDown = true;
+    this.activePointerId = ev.pointerId;
     this.setTarget(pt);
-    // 点击方向 = 点相对小鸡的方向
+    // 点击方向 = 点相对小鸡的方向；触屏下收窄死区（0.18m），手指遮挡时往身后点更容易触发后空翻
     const p = this.state.player;
     const dx = pt.x - p.x;
     const dz = pt.z - p.z;
     const l = Math.hypot(dx, dz);
-    this.pulse = l > 0.3 ? { x: dx / l, z: dz / l } : { x: p.fx, z: p.fz };
+    const deadzone = ev.pointerType === 'touch' ? 0.18 : 0.25;
+    this.pulse = l > deadzone ? { x: dx / l, z: dz / l } : { x: p.fx, z: p.fz };
     try {
       this.scene.renderer.domElement.setPointerCapture(ev.pointerId);
     } catch {
@@ -298,14 +373,14 @@ export class ArenaScreen {
   };
 
   private onPointerMove = (ev: PointerEvent): void => {
-    if (!this.pointerDown || !this.running) return;
+    if (this.activePointerId !== ev.pointerId || !this.running) return;
     const pt = this.groundAt(ev);
     if (pt) this.setTarget(pt);
   };
 
-  private onPointerUp = (): void => {
-    // 松手不清目标：点地即走到点（亡灵杀手式）；键盘输入会覆盖它
-    this.pointerDown = false;
+  private onPointerUp = (ev: PointerEvent): void => {
+    // 松手不清目标：点地即走到点（亡灵杀手式）；仅释放当前追踪手指
+    if (this.activePointerId === ev.pointerId) this.activePointerId = null;
   };
 
   private setTarget(pt: { x: number; z: number }): void {
@@ -328,14 +403,16 @@ export class ArenaScreen {
     if (k.has('KeyS') || k.has('ArrowDown')) z += 1;
     const pulse = this.pulse;
     this.pulse = null;
+    const dash = this.dashQueued;
+    this.dashQueued = false;
     if (x !== 0 || z !== 0) {
       // 键盘优先，并取消点地目标
       this.clearTarget();
-      return { x, z, target: null, pulse };
+      return { x, z, target: null, pulse, dash };
     }
     const p = this.state.player;
     if (this.target && Math.hypot(this.target.x - p.x, this.target.z - p.z) < ARRIVE) this.clearTarget();
-    return { x: 0, z: 0, target: this.target, pulse };
+    return { x: 0, z: 0, target: this.target, pulse, dash };
   }
 
   /* ------------------------------ 每帧 ------------------------------ */
@@ -479,6 +556,11 @@ export class ArenaScreen {
     }
     const steps = this.comboBar.children;
     for (let i = 0; i < steps.length; i += 1) steps[i].classList.toggle('on', p.combo === i);
+    // 同步移动端冲刺按钮冷却进度
+    const cooling = p.dodge !== null || p.dodgeCd > 0;
+    this.dashBtn.classList.toggle('cooling', cooling);
+    const cdRatio = p.dodge !== null ? 1 : Math.max(0, Math.min(1, p.dodgeCd / Math.max(1, DODGE_COOLDOWN)));
+    this.dashCdFill.style.height = `${cdRatio * 100}%`;
     if (this.comboHits >= 2) {
       this.comboText.textContent = `${this.comboHits} 连击`;
       this.comboText.classList.add('show');
@@ -493,9 +575,13 @@ export class ArenaScreen {
   }
 
   dispose(): void {
+    const canvas = this.scene.renderer.domElement;
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
+    canvas.removeEventListener('pointerdown', this.onPointerDown);
+    canvas.removeEventListener('contextmenu', this.preventNative);
+    canvas.removeEventListener('gesturestart', this.preventNative);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('pointercancel', this.onPointerUp);

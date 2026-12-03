@@ -465,6 +465,20 @@ function kiteInput(s: ReturnType<typeof createArena>): ArenaInput {
     expect(ev.some((e) => e.type === 'dodge')).toBe(false);
   });
 
+  it('移动端冲刺按钮（input.dash）：沿当前方向直接冲刺，与双击共用冷却', () => {
+    const s = createArena(4);
+    s.phaseTicks = 9999;
+    const ev: ArenaEvent[] = [];
+    stepArena(s, { x: 0, z: 1, target: null, pulse: null, dash: true }, ev);
+    expect(s.player.dodge?.kind).toBe('dash');
+    expect(ev.some((e) => e.type === 'dodge' && e.kind === 'dash')).toBe(true);
+    for (let i = 0; i < 12; i += 1) stepArena(s, IDLE_INPUT, ev);
+    expect(Math.abs(s.player.z - 4.6)).toBeLessThan(0.35);
+    // 冷却内再按冲刺按钮不生效
+    stepArena(s, { x: 0, z: 1, target: null, pulse: null, dash: true }, ev);
+    expect(s.player.dodge).toBe(null);
+  });
+
   it('自动索敌范围等于配置值', () => {
     expect(AUTO_ATTACK_RANGE).toBeGreaterThan(1);
     expect(AUTO_ATTACK_RANGE).toBeLessThan(COMBO_STEPS[0].range);

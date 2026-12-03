@@ -9,6 +9,7 @@ export class PerfPanel {
   private readonly callsEl: HTMLElement;
   private readonly trisEl: HTMLElement;
   private readonly entsEl: HTMLElement;
+  private readonly scaleEl: HTMLElement;
   private readonly worstFpsEl: HTMLElement;
   private open = false;
   private openedAt = 0;
@@ -31,6 +32,7 @@ export class PerfPanel {
     this.callsEl = this.metric(grid, 'CALLS', '0');
     this.trisEl = this.metric(grid, 'TRIS', '0');
     this.entsEl = this.metric(grid, 'ENTITIES', '0');
+    this.scaleEl = this.metric(grid, 'SCALE', '100%');
     this.el.append(grid);
 
     const worst = el('div', 'perf-worst');
@@ -76,6 +78,7 @@ export class PerfPanel {
     this.callsEl.textContent = String(stats.calls);
     this.trisEl.textContent = stats.triangles > 999 ? `${(stats.triangles / 1000).toFixed(1)}k` : String(stats.triangles);
     this.entsEl.textContent = String(entities);
+    this.scaleEl.textContent = `${Math.round(stats.scale * 100)}%`;
     this.worstFpsEl.textContent = Number.isFinite(this.worstFps) ? this.worstFps.toFixed(0) : '—';
   }
 }

@@ -298,6 +298,8 @@ export interface ArenaInput {
    * 用来做「移动指令优先打断连招」「后空翻」「双击冲刺」。
    */
   pulse: { x: number; z: number } | null;
+  /** 移动端触控专用：固定冲刺按钮触发（可选，沿当前移动/面朝方向直接冲刺，与双击冲刺共用冷却）。 */
+  dash?: boolean;
 }
 
 export const IDLE_INPUT: ArenaInput = { x: 0, z: 0, target: null, pulse: null };
@@ -492,9 +494,9 @@ function updatePlayer(s: ArenaState, input: ArenaInput, events: ArenaEvent[]): v
     const t = input.target;
     const d = len(t.x - p.x, t.z - p.z);
     if (d > 0.1) {
-      input = { x: (t.x - p.x) / d, z: (t.z - p.z) / d, target: t, pulse: input.pulse };
+      input = { x: (t.x - p.x) / d, z: (t.z - p.z) / d, target: t, pulse: input.pulse, dash: input.dash };
     } else {
-      input = IDLE_INPUT;
+      input = input.dash ? { ...IDLE_INPUT, dash: true } : IDLE_INPUT;
     }
   }
   const inLen = Math.min(1, len(input.x, input.z));
@@ -532,8 +534,20 @@ function updatePlayer(s: ArenaState, input: ArenaInput, events: ArenaEvent[]): v
     return;
   }
 
-  // ---- 新的一次点击 / 按键 ----
-  if (input.pulse) {
+  // ---- 移动端触控独立冲刺按钮（与双击冲刺共用冷却与位移曲线） ----
+  if (input.dash && p.dodgeCd <= 0) {
+    const d = inLen > 0.05 ? dir : norm(p.fx, p.fz);
+    const dx = d.x === 0 && d.z === 0 ? 1 : d.x;
+    const dz = d.x === 0 && d.z === 0 ? 0 : d.z;
+    p.dodge = { kind: 'dash', ticks: DODGE_DASH.ticks, total: DODGE_DASH.ticks, dx, dz };
+    p.combo = -1;
+    p.phase = 'none';
+    p.ranged = 0;
+    p.rangedRecover = 0;
+    p.attackHold = MOVE_INTENT_TICKS;
+    events.push({ type: 'dodge', kind: 'dash', x: p.x, z: p.z, dx, dz });
+  } else if (input.pulse) {
+    // ---- 新的一次点击 / 按键 ----
     const now = s.tick;
     const dx = input.pulse.x;
     const dz = input.pulse.z;

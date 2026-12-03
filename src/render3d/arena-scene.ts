@@ -277,6 +277,8 @@ export interface RenderStats {
   fps: number;
   calls: number;
   triangles: number;
+  /** 当前动态渲染倍率（0.6~1.0，低帧率自动降档保流畅）。 */
+  scale: number;
 }
 
 export interface Projected {
@@ -503,9 +505,19 @@ export class ArenaScene {
   private fpsAvg = 60;
   private lastVisualNow = 0;
 
-  private readonly baseRatio = Math.min(window.devicePixelRatio || 1, 2);
+  private readonly isMobile =
+    (typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches) ||
+    (typeof navigator !== 'undefined' && /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent));
+  private readonly baseRatio = Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.5 : 2);
+  private maxRenderScale = 1;
   private renderScale = 1;
+  private readonly startedAt = performance.now();
+  private lastScaleCheck = performance.now();
+  private highFpsStreak = 0;
   private resizeObserver: ResizeObserver;
+  private readonly onViewportResize = (): void => {
+    this.resize();
+  };
 
   constructor(host: HTMLElement) {
     this.host = host;
@@ -516,7 +528,10 @@ export class ArenaScene {
     const gl = this.renderer.getContext();
     const dbg = gl.getExtension('WEBGL_debug_renderer_info');
     const rendererName = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : '';
-    if (/swiftshader|llvmpipe|software/i.test(rendererName)) this.renderScale = 0.6;
+    if (/swiftshader|llvmpipe|software/i.test(rendererName)) {
+      this.maxRenderScale = 0.6;
+      this.renderScale = 0.6;
+    }
 
     const canvas = this.renderer.domElement;
     canvas.className = 'webgl-canvas';
@@ -551,7 +566,9 @@ export class ArenaScene {
     this.alertTex = alertTexture();
 
     const glow = getGlowSpriteTexture();
-    for (let i = 0; i < 72; i += 1) {
+    // 移动端收紧粒子池上限（42 vs 72），避免连击爆发时手机 GPU 像素填充率掉帧
+    const maxParticles = this.isMobile ? 42 : 72;
+    for (let i = 0; i < maxParticles; i += 1) {
       const sprite = new THREE.Sprite(
         new THREE.SpriteMaterial({ map: glow, color: 0xffffff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 1 }),
       );
@@ -626,8 +643,10 @@ export class ArenaScene {
     this.scene.add(this.fxGroup);
 
     this.resize();
-    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver = new ResizeObserver(this.onViewportResize);
     this.resizeObserver.observe(host);
+    window.addEventListener('orientationchange', this.onViewportResize);
+    window.visualViewport?.addEventListener('resize', this.onViewportResize);
   }
 
   private buildLights(): void {
@@ -751,8 +770,10 @@ export class ArenaScene {
     const h = Math.max(1, this.host.clientHeight);
     this.renderer.setPixelRatio(this.baseRatio * this.renderScale);
     this.renderer.setSize(w, h, false);
-    this.camera.aspect = w / h;
-    this.camera.fov = w / h < 1 ? 54 : 38;
+    const aspect = w / h;
+    this.camera.aspect = aspect;
+    // 竖屏窄视口下按宽高比自适应拓宽视场，保证 7~9m 刷出的敌群能提早进入视野
+    this.camera.fov = aspect < 1 ? Math.min(62, Math.max(52, 46 + (1 - aspect) * 26)) : 38;
     this.camera.updateProjectionMatrix();
   }
 
@@ -781,7 +802,7 @@ export class ArenaScene {
 
   get stats(): RenderStats {
     const info = this.renderer.info.render;
-    return { fps: this.fpsAvg, calls: info.calls, triangles: info.triangles };
+    return { fps: this.fpsAvg, calls: info.calls, triangles: info.triangles, scale: this.renderScale };
   }
 
   addShake(amount: number): void {
@@ -1276,7 +1297,7 @@ export class ArenaScene {
   }
 
   private burst(x: number, y: number, z: number, n: number, color: number, speed: number, g: number, size: number): void {
-    let left = n;
+    let left = this.isMobile ? Math.max(2, Math.round(n * 0.7)) : n;
     for (const pt of this.particles) {
       if (pt.life > 0 || left <= 0) continue;
       left -= 1;
@@ -1383,6 +1404,25 @@ export class ArenaScene {
     this.lastFrame = now;
     this.fpsAvg += (1 / dtReal - this.fpsAvg) * 0.08;
 
+    // 动态渲染分辨率保流畅（W-011 / P-091）：低帧率自动降档，持续满帧平滑回升
+    if (!document.hidden && now - this.startedAt > 1800 && now - this.lastScaleCheck > 1500) {
+      this.lastScaleCheck = now;
+      if (this.fpsAvg < 42 && this.renderScale > 0.65) {
+        this.highFpsStreak = 0;
+        this.renderScale = Math.max(0.65, Number((this.renderScale - 0.1).toFixed(2)));
+        this.renderer.setPixelRatio(this.baseRatio * this.renderScale);
+      } else if (this.fpsAvg > 56 && this.renderScale < this.maxRenderScale) {
+        this.highFpsStreak += 1;
+        if (this.highFpsStreak >= 3) {
+          this.highFpsStreak = 0;
+          this.renderScale = Math.min(this.maxRenderScale, Number((this.renderScale + 0.05).toFixed(2)));
+          this.renderer.setPixelRatio(this.baseRatio * this.renderScale);
+        }
+      } else {
+        this.highFpsStreak = 0;
+      }
+    }
+
     const sh = this.shake;
     this.shake = Math.max(0, this.shake - dtReal * 1.8);
     const sx = sh > 0 ? Math.sin(now * 0.09) * sh * 0.3 : 0;
@@ -1398,6 +1438,8 @@ export class ArenaScene {
 
   dispose(): void {
     this.resizeObserver.disconnect();
+    window.removeEventListener('orientationchange', this.onViewportResize);
+    window.visualViewport?.removeEventListener('resize', this.onViewportResize);
     for (const v of this.enemyViews.values()) {
       v.model.dispose();
       v.bar.traverse((o) => {
